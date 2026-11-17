@@ -1,7 +1,7 @@
 export interface Scene { type: 'excalidraw'; version: 2; source: string; elements: Record<string, unknown>[]; appState: Record<string, unknown>; files: Record<string, unknown> }
 export interface DrawingRecord { id: string; slug: string; title: string; revision: string; revisionSequence: number; createdAt: string; updatedAt: string; canonicalPath: string }
 export interface Drawing { record: DrawingRecord; scene: Scene }
-export class DrawingError extends Error { constructor(message: string, public status = 400) { super(message); } }
+export class DrawingError extends Error { constructor(message: string, public status = 400, public details?: unknown) { super(message); } }
 export function validateScene(input: unknown): Scene {
   if (!input || typeof input !== 'object') throw new DrawingError('Expected an Excalidraw scene');
   const s = input as Record<string, unknown>;
@@ -14,3 +14,4 @@ export function validateScene(input: unknown): Scene {
   return { ...s, type: 'excalidraw', version: 2, source: 'clawdraw', elements: s.elements, appState: s.appState, files: s.files } as Scene;
 }
 export const emptyScene = (): Scene => ({ type: 'excalidraw', version: 2, source: 'clawdraw', elements: [], appState: { viewBackgroundColor: '#ffffff' }, files: {} });
+export { applyOperations, diffScenes, semanticScene, stable, validateMutation } from './operations.ts';
