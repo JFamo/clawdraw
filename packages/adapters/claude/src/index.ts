@@ -97,7 +97,10 @@ export class ClaudeAdapter implements CodingAgentAdapter {
             const decision=new Promise<boolean>(r=>{decide=r;});c.approvals.set(approvalId,decide);
             const cancel=()=>decide(false);signal.addEventListener('abort',cancel,{once:true});controller.signal.addEventListener('abort',cancel,{once:true});
             if(signal.aborted||controller.signal.aborted)cancel();
-            events.push({type:'approval_requested',approvalId,text:`Allow Claude tool: ${tool}\n${this.redact(input)}`,tool,toolUseId:toolUseID});
+            // Permission input stays only in this callback's memory: arbitrary commands
+            // may contain secrets that no redactor can identify reliably.
+            const safeTool=/^[a-zA-Z0-9_]{1,128}$/.test(tool)?tool:'unknown tool';
+            events.push({type:'approval_requested',approvalId,text:`Allow Claude tool: ${safeTool}. ${tool==='Bash'?'Command details':'Tool arguments'} omitted from persistent log.`,tool:safeTool,toolUseId:toolUseID});
             try{const approved=await decision;events.push({type:'approval_resolved',approvalId,approved});return approved&&!signal.aborted&&!controller.signal.aborted?{behavior:'allow',updatedInput:input}:{behavior:'deny',message:'Denied by Clawdraw user or interrupted'};}
             finally{c.approvals.delete(approvalId);signal.removeEventListener('abort',cancel);controller.signal.removeEventListener('abort',cancel);}
           }};

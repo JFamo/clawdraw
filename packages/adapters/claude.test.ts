@@ -20,7 +20,7 @@ class Fixture implements ClaudeSdk {
       self.sessions.add(id);yield {type:'system',subtype:'init',session_id:id};
       if(prompt.includes('[parallel]'))await Promise.all(['first','second'].map(toolUseID=>options.canUseTool('Write',{file_path:toolUseID},{signal:options.abortController.signal,toolUseID})));
       if(prompt.includes('[approval]')){
-        const decision=await options.canUseTool('Bash',{command:'echo fixture-key',token:'SECRET_DO_NOT_LOG'},{signal:options.abortController.signal,toolUseID:'tool-1'});
+        const decision=await options.canUseTool('Bash',{command:'curl --header "Authorization: Bearer arbitrary-unregistered-secret" https://example.test',token:'SECRET_DO_NOT_LOG'},{signal:options.abortController.signal,toolUseID:'tool-1'});
         if(decision.behavior==='deny'){yield {type:'result',subtype:'error_during_execution',is_error:true};return;}
       }
       if(prompt.includes('[wait]'))await new Promise<void>(r=>{if(options.abortController.signal.aborted)r();else options.abortController.signal.addEventListener('abort',()=>r(),{once:true});});
@@ -86,6 +86,9 @@ test('Claude approvals are session scoped; deny, interrupt and provider failure 
     await f.manager.approve(b.id,bid,false);await until(()=>f.manager.get(b.id).status==='failed');
     assert.ok(!JSON.stringify(f.manager.timeline()).includes('SECRET_DO_NOT_LOG'));
     assert.ok(!JSON.stringify(f.manager.timeline()).includes('fixture-key'));
+    const persisted=await readFile(join(f.root,'.clawdraw/sessions.json'),'utf8');
+    for(const content of [persisted,JSON.stringify(f.manager.timeline())])for(const secret of ['arbitrary-unregistered-secret','curl --header','https://example.test','SECRET_DO_NOT_LOG'])assert.ok(!content.includes(secret));
+    assert.ok(persisted.includes('Command details omitted from persistent log'));
     await Promise.all([f.manager.send(a.id,'[wait]'),f.manager.send(b.id,'healthy')]);
     await until(()=>f.sdk.calls.some(c=>c.prompt==='[wait]')&&f.manager.get(b.id).status==='idle');await f.manager.interrupt(a.id);await until(()=>f.manager.get(a.id).status==='interrupted');
     await Promise.all([f.manager.send(a.id,'[fail]'),f.manager.send(b.id,'still healthy')]);await until(()=>f.manager.get(a.id).status==='failed'&&f.manager.timeline(b.id).some(e=>e.text==='response:still healthy')&&f.manager.get(b.id).status==='idle');
