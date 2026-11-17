@@ -29,6 +29,7 @@ export async function startServer(root: string, port = 0, limits?: ConstructorPa
       if (url.pathname.startsWith('/api/')) {
         if (req.headers.authorization !== `Bearer ${token}`) throw new DrawingError('Invalid connection token',403);
         const parts = url.pathname.split('/').filter(Boolean); const id = parts[2]; const action = parts[3];
+        if(parts[1]==='providers'&&!id&&req.method==='GET')return send(200,await sessions.providers());
         if(parts[1]==='providers'&&action==='sessions'&&req.method==='GET'){
           if(id!=='claude'&&id!=='codex')throw new DrawingError('Invalid provider');
           return send(200,await sessions.discover(id,url.searchParams.get('cwd')??undefined));

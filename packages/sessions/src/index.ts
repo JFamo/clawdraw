@@ -14,11 +14,13 @@ export interface SessionEvent { eventId:string; timestamp:string; type:string; s
 export interface AdapterEvent { type:string; text?:string; approvalId?:string; providerSessionId?:string; [key:string]:unknown }
 export interface SessionConnection { providerSessionId:string|null }
 export interface ConnectionRequest { cwd:string; workspaceRoot:string; sessionId:string }
+export interface ProviderAvailability { provider:Provider; implementation:'real'|'fake'|'unavailable'; available:boolean; capabilities:SessionCapabilities|null; reason?:string }
 export interface SendMessageRequest { text:string; signal:AbortSignal; drawings:unknown[] }
 export interface CodingAgentAdapter { readonly provider:Provider; readonly capabilities:SessionCapabilities; detect():Promise<{available:boolean;reason?:string}>; listExistingSessions(request?:{cwd:string}):Promise<SessionConnection[]>; start(request:ConnectionRequest):Promise<SessionConnection>; connect(id:string,request?:ConnectionRequest):Promise<SessionConnection>; send(connection:SessionConnection,request:SendMessageRequest):AsyncIterable<AdapterEvent>; steer?(connection:SessionConnection,text:string):Promise<void>; interrupt(connection:SessionConnection):Promise<void>; respondToApproval(connection:SessionConnection,response:{approvalId:string; approved:boolean}):Promise<void>; fork?(connection:SessionConnection,request?:ConnectionRequest):Promise<SessionConnection>; close(connection:SessionConnection):Promise<void> }
 const capabilities:SessionCapabilities = {resume:true,fork:true,streaming:true,steerWhileRunning:true,interrupt:true,approvals:true,structuredEvents:true,mcp:true};
 /** Deterministic simulator: [approve] pauses; [fail] fails; each response streams three steps. */
 export class FakeAdapter implements CodingAgentAdapter {
+  readonly implementation='fake' as const;
   readonly capabilities = capabilities;
   private approvals = new Map<string|null,(approved:boolean)=>void>();
   private messages = new Map<string|null,SendMessageRequest>();
@@ -59,6 +61,12 @@ export class SessionManager {
   }
   private persist(){const data=JSON.stringify({version:1,sessions:this.sessions,attachments:this.attachments,events:this.events});const next=this.writes.then(()=>atomicWrite(join(this.store.root,'.clawdraw/sessions.json'),data));this.writes=next.catch(()=>{});return next;}
   subscribe(fn:(e:SessionEvent)=>void){this.listeners.add(fn);return ()=>{this.listeners.delete(fn);};}
+  async providers():Promise<ProviderAvailability[]>{return Promise.all((['claude','codex'] as const).map(async provider=>{
+    const adapter=this.adapters.find(a=>a.provider===provider);
+    if(!adapter)return {provider,implementation:'unavailable' as const,available:false,capabilities:null,reason:'No adapter configured'};
+    try{const availability=await adapter.detect();return {provider,implementation:adapter instanceof FakeAdapter?'fake' as const:'real' as const,available:availability.available,capabilities:{...adapter.capabilities},...(availability.reason?{reason:availability.reason}:{})};}
+    catch{return {provider,implementation:adapter instanceof FakeAdapter?'fake' as const:'real' as const,available:false,capabilities:{...adapter.capabilities},reason:'Provider detection failed'};}
+  }));}
   list(){return structuredClone(this.sessions);} get(id:string){const s=this.sessions.find(s=>s.id===id);if(!s)throw new DrawingError('Session not found',404);return structuredClone(s);}
   attached(id?:string){return structuredClone(this.attachments.filter(a=>!id||a.sessionId===id));}
   assertCanWrite(sessionId:string|undefined,drawingId:string){if(!sessionId||!this.sessions.some(s=>s.id===sessionId))return;const attachment=this.attachments.find(a=>a.sessionId===sessionId&&a.drawingId===drawingId);if(attachment?.access!=='write')throw new DrawingError('Session requires a write attachment for this drawing',403,{code:'DRAWING_ACCESS_DENIED',sessionId,drawingId,access:attachment?.access??'none'});}
