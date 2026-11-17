@@ -19,6 +19,8 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(m.method==='turn/start'){
   turn='turn_'+randomUUID();result={turn:{id:turn}};send({id:m.id,result});notice('turn/started',{turn:{id:turn}});
   const text=p.input[0].text;
+  const context=text.match(/<clawdraw_context>(.*?)<\/clawdraw_context>/s);
+  if(context)for(const drawing of JSON.parse(context[1]))if(!drawing.record?.revision||!drawing.summary||!drawing.preview)process.exit(79);
   if(text.includes('[crash]'))process.exit(76);
   if(text.includes('[malformed]')){process.stdout.write('{bad\n');return;}
   if(text.includes('[oversized]')){process.stdout.write('x'.repeat(1048577));return;}

@@ -93,7 +93,7 @@ export class SessionManager {
     const id=randomUUID(),context={sessionId:id,cwd,workspaceRoot:this.store.root};
     const c=input.providerSessionId?await a.connect(input.providerSessionId,context):await a.start(context);const now=new Date().toISOString();const s:AgentSession={id,provider:a.provider,providerSessionId:c.providerSessionId,title:input.title?.trim()||`${a.provider} session`,cwd,workspaceMode:input.workspaceMode??'shared',status:'idle',capabilities:{...a.capabilities},createdAt:now,updatedAt:now,lastActivityAt:now};this.sessions.push(s);this.connections.set(s.id,c);await this.emit(s.id,'session_created');return this.get(s.id);
   }
-  async connect(id:string){const s=this.get(id);this.require(s,'resume');if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Session is busy',409);this.connections.set(id,await this.connection(s));await this.status(id,'idle');return this.get(id);}
+  async connect(id:string){const s=this.get(id);this.require(s,'resume');if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Session is busy',409);const previous=this.connections.get(id);this.connections.delete(id);if(previous)await this.adapter(s).close(previous);this.connections.set(id,await this.connection(s));await this.status(id,'idle');return this.get(id);}
   async rename(id:string,title:string){this.get(id);if(typeof title!=='string'||!title.trim()||title.length>200)throw new DrawingError('Invalid title');this.sessions.find(s=>s.id===id)!.title=title.trim();await this.emit(id,'session_renamed');return this.get(id);}
   async attach(id:string,drawingId:string,options:Partial<Pick<Attachment,'role'|'access'>>={}){this.get(id);const d=await this.store.get(drawingId);const role=options.role??'primary',access=options.access??'write';if(!['primary','reference','scratch'].includes(role)||!['read','write'].includes(access))throw new DrawingError('Invalid attachment');let a=this.attachments.find(a=>a.sessionId===id&&a.drawingId===d.record.id);if(a){a.role=role;a.access=access;}else{a={sessionId:id,drawingId:d.record.id,role,access,lastSentRevision:null,attachedAt:new Date().toISOString()};this.attachments.push(a);}await this.emit(id,'drawing_attached',{drawingId:d.record.id});return structuredClone(a);}
   async detach(id:string,drawingId:string){this.get(id);this.attachments=this.attachments.filter(a=>a.sessionId!==id||a.drawingId!==drawingId);await this.emit(id,'drawing_detached',{drawingId});}
@@ -139,6 +139,7 @@ export class SessionManager {
   async fork(id:string){
     const s=this.get(id);this.require(s,'fork');if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Session is busy',409);
     const c=this.connections.get(id)??await this.connection(s),nextId=randomUUID();
+    this.connections.set(id,c);
     const connection=await this.adapter(s).fork!(c,this.context({...s,id:nextId}));
     const now=new Date().toISOString(),next:AgentSession={...s,id:nextId,title:`${s.title} (fork)`,providerSessionId:connection.providerSessionId,status:'idle',createdAt:now,updatedAt:now,lastActivityAt:now};
     this.sessions.push(next);this.connections.set(nextId,connection);await this.emit(nextId,'session_created');
