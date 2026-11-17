@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react';
-import type {AgentSession,Attachment,SessionEvent} from '../../../packages/core/src/sessions.ts';
+import type {AgentSession,Attachment,SessionEvent} from '../../../packages/sessions/src/index.ts';
 import type {DrawingRecord} from '../../../packages/core/src/index.ts';
 export function Sessions({token,drawings}:{token:string;drawings:DrawingRecord[]}){
   const [sessions,setSessions]=useState<AgentSession[]>([]),[active,setActive]=useState(''),[events,setEvents]=useState<SessionEvent[]>([]),[attachments,setAttachments]=useState<Attachment[]>([]),[text,setText]=useState(''),[error,setError]=useState(''),[provider,setProvider]=useState('claude'),[mode,setMode]=useState('shared'),[drawingId,setDrawingId]=useState(''),[access,setAccess]=useState('write'),[role,setRole]=useState('primary');

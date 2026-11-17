@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { DrawingStore, atomicWrite } from '../../storage/src/index.ts';
 import { DrawingError, semanticScene } from '../../core/src/index.ts';
-import { SessionManager } from '../../core/src/sessions.ts';
+import { SessionManager } from '../../sessions/src/index.ts';
 
 export async function startServer(root: string, port = 0, limits?: ConstructorParameters<typeof SessionManager>[2]) {
   const store = new DrawingStore(root); await store.init();

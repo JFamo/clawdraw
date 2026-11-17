@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { DrawingError } from './index.ts';
+import { DrawingError } from '../../core/src/index.ts';
 import { atomicWrite, type DrawingStore } from '../../storage/src/index.ts';
 
 export type Provider = 'claude' | 'codex';

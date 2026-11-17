@@ -4,7 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DrawingStore} from '../storage/src/index.ts';
-import {SessionManager,FakeAdapter} from './src/sessions.ts';
+import {SessionManager,FakeAdapter} from '../sessions/src/index.ts';
 async function setup(limit=4){
   const root=await mkdtemp(join(tmpdir(),'clawdraw-sessions-'));const store=new DrawingStore(root);await store.init();
   const manager=new SessionManager(store,[new FakeAdapter('claude',10),new FakeAdapter('codex',10)],{global:limit,perProvider:{claude:2,codex:2}});await manager.init();
