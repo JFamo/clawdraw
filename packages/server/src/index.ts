@@ -3,12 +3,15 @@ import { readFile, stat, rm } from 'node:fs/promises';
 import { join, resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import { WebSocketServer, WebSocket } from 'ws';
 import { DrawingStore, atomicWrite } from '../../storage/src/index.ts';
-import { DrawingError } from '../../core/src/index.ts';
+import { DrawingError, semanticScene } from '../../core/src/index.ts';
 
 export async function startServer(root: string, port = 0) {
   const store = new DrawingStore(root); await store.init();
   const token = randomBytes(32).toString('hex');
+  const sockets = new WebSocketServer({noServer:true,handleProtocols:() => 'clawdraw',maxPayload:1024});
+  const unsubscribe = store.subscribe(event => { const data = JSON.stringify(event); for (const socket of sockets.clients) if (socket.readyState === WebSocket.OPEN) { if (socket.bufferedAmount > 1_000_000) socket.close(1013,'Client is behind; fetch latest drawing'); else socket.send(data); } });
   let origin = '';
   async function body(req: IncomingMessage) { let data = ''; for await (const chunk of req) { data += chunk; if (Buffer.byteLength(data) > 30_000_000) throw new DrawingError('Scene exceeds 30 MB',413); } try { return JSON.parse(data); } catch { throw new DrawingError('Invalid JSON'); } }
   const server = createServer(async (req,res) => {
@@ -20,17 +23,20 @@ export async function startServer(root: string, port = 0) {
       if (url.pathname.startsWith('/api/')) {
         if (req.headers.authorization !== `Bearer ${token}`) throw new DrawingError('Invalid connection token',403);
         const parts = url.pathname.split('/').filter(Boolean); const id = parts[2]; const action = parts[3];
+        if (parts[1] !== 'drawings') throw new DrawingError('Not found',404);
         if (!id && req.method === 'GET') return send(200,await store.list());
         if (!id && req.method === 'POST') { const b = await body(req); return send(201,await store.create(b.title,b.scene)); }
         if (!id) throw new DrawingError('Not found',404);
         if (req.method === 'GET' && action === 'history') return send(200,await store.history(id));
-        if (req.method === 'GET') return send(200,await store.get(id));
+        if (req.method === 'GET' && action === 'changes') { const from = url.searchParams.get('from'); if (!from) throw new DrawingError('from revision required'); return send(200,await store.changes(id,from,url.searchParams.get('to') ?? undefined)); }
+        if (req.method === 'GET' && !action) { const drawing = await store.get(id); return send(200,url.searchParams.get('format') === 'semantic' ? {record:drawing.record,scene:semanticScene(drawing.scene)} : drawing); }
         if (req.method === 'DELETE') { await store.delete(id); return send(200,{ ok:true }); }
         const b = await body(req);
+        if (req.method === 'POST' && action === 'operations') { if (b.drawingId && b.drawingId !== id) throw new DrawingError('Drawing ID does not match route'); return send(200,await store.apply({...b,drawingId:id})); }
         if (req.method === 'PATCH') return send(200,await store.rename(id,b.title));
         if (req.method === 'POST' && action === 'duplicate') return send(201,await store.duplicate(id,b.title));
         if (req.method === 'POST' && action === 'restore') return send(200,await store.restore(id,b.baseRevision,b.revision));
-        if (req.method === 'PUT') return send(200,await store.save(id,b.baseRevision,b.scene));
+        if (req.method === 'PUT' && !action) return send(200,await store.save(id,b.baseRevision,b.scene,{source:'human',clientMutationId:b.clientMutationId}));
         throw new DrawingError('Not found',404);
       }
       const publicRoot = fileURLToPath(new URL('../../../apps/web/dist/',import.meta.url));
@@ -40,8 +46,17 @@ export async function startServer(root: string, port = 0) {
       try { if (!(await stat(path)).isFile()) throw new Error(); } catch { path = join(publicRoot,'index.html'); }
       const mime: Record<string,string> = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.woff2':'font/woff2', '.svg':'image/svg+xml', '.png':'image/png' };
       res.writeHead(200,{ 'content-type':mime[extname(path)] ?? 'application/octet-stream', 'x-content-type-options':'nosniff', 'referrer-policy':'no-referrer', 'cache-control':'no-store' }); res.end(await readFile(path));
-    } catch (error) { send(error instanceof DrawingError ? error.status : 500,{ error: error instanceof Error ? error.message : 'Unexpected error' }); }
+    } catch (error) { send(error instanceof DrawingError ? error.status : 500,{ error: error instanceof Error ? error.message : 'Unexpected error',...(error instanceof DrawingError && error.details ? {conflict:error.details} : {}) }); }
   });
+  server.on('upgrade',(req,socket,head) => {
+    const protocols = req.headers['sec-websocket-protocol']?.split(',').map(s => s.trim()) ?? [];
+    if (req.url !== '/api/events' || req.headers.host !== new URL(origin).host || (req.headers.origin && req.headers.origin !== origin) || !protocols.includes('clawdraw') || !protocols.includes(token)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
+    sockets.handleUpgrade(req,socket,head,ws => { ws.on('error',() => {}); sockets.emit('connection',ws,req); });
+  });
+  const shutdown = () => { unsubscribe(); for (const socket of sockets.clients) socket.terminate(); sockets.close(); };
+  // Node's HTTP close waits for upgraded sockets; terminate them before closing.
+  const close = server.close.bind(server);
+  server.close = ((callback?: (error?: Error) => void) => { shutdown(); return close(callback); }) as typeof server.close;
   await new Promise<void>((resolve,reject) => { server.once('error',reject); server.listen(port,'127.0.0.1',resolve); });
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('No server address');
   origin = `http://127.0.0.1:${address.port}`;
