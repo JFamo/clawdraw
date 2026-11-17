@@ -6,12 +6,16 @@ import { randomBytes } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { DrawingStore, atomicWrite } from '../../storage/src/index.ts';
 import { DrawingError, semanticScene } from '../../core/src/index.ts';
+import { SessionManager } from '../../core/src/sessions.ts';
 
-export async function startServer(root: string, port = 0) {
+export async function startServer(root: string, port = 0, limits?: ConstructorParameters<typeof SessionManager>[2]) {
   const store = new DrawingStore(root); await store.init();
+  const sessions = new SessionManager(store,undefined,limits); await sessions.init();
+  const selections = new Map<string,string[]>();
   const token = randomBytes(32).toString('hex');
   const sockets = new WebSocketServer({noServer:true,handleProtocols:() => 'clawdraw',maxPayload:1024});
   const unsubscribe = store.subscribe(event => { const data = JSON.stringify(event); for (const socket of sockets.clients) if (socket.readyState === WebSocket.OPEN) { if (socket.bufferedAmount > 1_000_000) socket.close(1013,'Client is behind; fetch latest drawing'); else socket.send(data); } });
+  const unsubscribeSessions = sessions.subscribe(event => { for(const socket of sockets.clients) if(socket.readyState===WebSocket.OPEN) socket.send(JSON.stringify(event)); });
   let origin = '';
   async function body(req: IncomingMessage) { let data = ''; for await (const chunk of req) { data += chunk; if (Buffer.byteLength(data) > 30_000_000) throw new DrawingError('Scene exceeds 30 MB',413); } try { return JSON.parse(data); } catch { throw new DrawingError('Invalid JSON'); } }
   const server = createServer(async (req,res) => {
@@ -23,10 +27,34 @@ export async function startServer(root: string, port = 0) {
       if (url.pathname.startsWith('/api/')) {
         if (req.headers.authorization !== `Bearer ${token}`) throw new DrawingError('Invalid connection token',403);
         const parts = url.pathname.split('/').filter(Boolean); const id = parts[2]; const action = parts[3];
+        if(parts[1]==='activity'&&req.method==='GET')return send(200,sessions.timeline());
+        if(parts[1]==='sessions') {
+          if(!id&&req.method==='GET')return send(200,sessions.list());
+          if(!id&&req.method==='POST')return send(201,await sessions.start(await body(req)));
+          if(!id)throw new DrawingError('Not found',404);
+          if(req.method==='GET')return send(200,action==='events'?sessions.timeline(id):action==='drawings'?sessions.attached(id):{...sessions.get(id),attachments:sessions.attached(id),events:sessions.timeline(id)});
+          if(req.method==='DELETE'&&action==='drawings'){await sessions.detach(id,parts[4]!);return send(200,{ok:true});}
+          if(req.method==='DELETE'&&!action){await sessions.forget(id);return send(200,{ok:true});}
+          const b=await body(req);
+          if(req.method==='PATCH')return send(200,await sessions.rename(id,b.title));
+          if(action==='connect')return send(200,await sessions.connect(id));
+          if(action==='messages')return send(202,await sessions.send(id,b.text));
+          if(action==='drawings')return send(200,await sessions.attach(id,b.drawingId,b));
+          if(action==='fork')return send(201,await sessions.fork(id));
+          if(action==='interrupt'){await sessions.interrupt(id);return send(200,{ok:true});}
+          if(action==='steer'){await sessions.steer(id,b.text);return send(200,{ok:true});}
+          if(action==='approvals'){await sessions.approve(id,parts[4]!,b.approved===true);return send(200,{ok:true});}
+          if(action==='archive'){await sessions.archive(id);return send(200,{ok:true});}
+          if(action==='close'){await sessions.close(id);return send(200,{ok:true});}
+          throw new DrawingError('Not found',404);
+        }
         if (parts[1] !== 'drawings') throw new DrawingError('Not found',404);
         if (!id && req.method === 'GET') return send(200,await store.list());
         if (!id && req.method === 'POST') { const b = await body(req); return send(201,await store.create(b.title,b.scene,b.attribution)); }
         if (!id) throw new DrawingError('Not found',404);
+        if(action==='sessions'&&req.method==='GET')return send(200,sessions.attached().filter(a=>a.drawingId===id).map(a=>({...sessions.get(a.sessionId),attachment:a})));
+        if(action==='selection'&&req.method==='GET')return send(200,selections.get(id)??[]);
+        if(action==='selection'&&req.method==='PUT'){await store.get(id);const b=await body(req);if(!Array.isArray(b.elementIds)||b.elementIds.some((v:unknown)=>typeof v!=='string'))throw new DrawingError('Invalid selection');selections.set(id,b.elementIds);return send(200,{ok:true});}
         if (req.method === 'GET' && action === 'history') return send(200,await store.history(id));
         if (req.method === 'GET' && action === 'changes') { const from = url.searchParams.get('from'); if (!from) throw new DrawingError('from revision required'); return send(200,await store.changes(id,from,url.searchParams.get('to') ?? undefined)); }
         if (req.method === 'GET' && !action) { const drawing = await store.get(id); return send(200,url.searchParams.get('format') === 'semantic' ? {record:drawing.record,scene:semanticScene(drawing.scene)} : drawing); }
@@ -53,7 +81,7 @@ export async function startServer(root: string, port = 0) {
     if (req.url !== '/api/events' || req.headers.host !== new URL(origin).host || (req.headers.origin && req.headers.origin !== origin) || !protocols.includes('clawdraw') || !protocols.includes(token)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
     sockets.handleUpgrade(req,socket,head,ws => { ws.on('error',() => {}); sockets.emit('connection',ws,req); });
   });
-  const shutdown = () => { unsubscribe(); for (const socket of sockets.clients) socket.terminate(); sockets.close(); };
+  const shutdown = () => { unsubscribe(); unsubscribeSessions(); void sessions.shutdown(); for (const socket of sockets.clients) socket.terminate(); sockets.close(); };
   // Node's HTTP close waits for upgraded sockets; terminate them before closing.
   const close = server.close.bind(server);
   server.close = ((callback?: (error?: Error) => void) => { shutdown(); return close(callback); }) as typeof server.close;
@@ -63,5 +91,5 @@ export async function startServer(root: string, port = 0) {
   const discovery = join(store.root,'.clawdraw','daemon.json');
   await atomicWrite(discovery,JSON.stringify({origin,token,pid:process.pid}));
   server.on('close',() => { void readFile(discovery,'utf8').then(data => { if (JSON.parse(data).token === token) return rm(discovery,{force:true}); }).catch(() => {}); });
-  return { server, store, origin, token, url: `${origin}/#token=${token}` };
+  return { server, store, sessions, origin, token, url: `${origin}/#token=${token}` };
 }
