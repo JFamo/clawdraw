@@ -9,18 +9,19 @@ export type Provider = 'claude' | 'codex';
 export type SessionStatus = 'starting'|'idle'|'running'|'awaiting_approval'|'interrupted'|'failed'|'closed'|'unavailable';
 export interface SessionCapabilities { resume:boolean; fork:boolean; streaming:boolean; steerWhileRunning:boolean; interrupt:boolean; approvals:boolean; structuredEvents:boolean; mcp:boolean }
 export interface Attachment { sessionId:string; drawingId:string; role:'primary'|'reference'|'scratch'; access:'read'|'write'; lastSentRevision:string|null; attachedAt:string }
-export interface AgentSession { id:string; provider:Provider; providerSessionId:string; title:string; cwd:string; workspaceMode:'shared'|'worktree'; status:SessionStatus; capabilities:SessionCapabilities; createdAt:string; updatedAt:string; lastActivityAt:string; archived?:boolean }
-export interface SessionEvent { eventId:string; timestamp:string; type:string; sessionId:string; provider:Provider; providerSessionId:string; turnId?:string; text?:string; status?:SessionStatus; approvalId?:string; [key:string]:unknown }
-export interface AdapterEvent { type:string; text?:string; approvalId?:string }
-export interface SessionConnection { providerSessionId:string }
+export interface AgentSession { id:string; provider:Provider; providerSessionId:string|null; title:string; cwd:string; workspaceMode:'shared'|'worktree'; status:SessionStatus; capabilities:SessionCapabilities; createdAt:string; updatedAt:string; lastActivityAt:string; archived?:boolean }
+export interface SessionEvent { eventId:string; timestamp:string; type:string; sessionId:string; provider:Provider; providerSessionId:string|null; turnId?:string; text?:string; status?:SessionStatus; approvalId?:string; [key:string]:unknown }
+export interface AdapterEvent { type:string; text?:string; approvalId?:string; providerSessionId?:string; [key:string]:unknown }
+export interface SessionConnection { providerSessionId:string|null }
+export interface ConnectionRequest { cwd:string; workspaceRoot:string; sessionId:string }
 export interface SendMessageRequest { text:string; signal:AbortSignal; drawings:unknown[] }
-export interface CodingAgentAdapter { readonly provider:Provider; readonly capabilities:SessionCapabilities; detect():Promise<{available:boolean}>; listExistingSessions():Promise<SessionConnection[]>; start(request:{cwd:string}):Promise<SessionConnection>; connect(id:string):Promise<SessionConnection>; send(connection:SessionConnection,request:SendMessageRequest):AsyncIterable<AdapterEvent>; steer?(connection:SessionConnection,text:string):Promise<void>; interrupt(connection:SessionConnection):Promise<void>; respondToApproval(connection:SessionConnection,response:{approvalId:string; approved:boolean}):Promise<void>; fork?(connection:SessionConnection):Promise<SessionConnection>; close(connection:SessionConnection):Promise<void> }
+export interface CodingAgentAdapter { readonly provider:Provider; readonly capabilities:SessionCapabilities; detect():Promise<{available:boolean;reason?:string}>; listExistingSessions(request?:{cwd:string}):Promise<SessionConnection[]>; start(request:ConnectionRequest):Promise<SessionConnection>; connect(id:string,request?:ConnectionRequest):Promise<SessionConnection>; send(connection:SessionConnection,request:SendMessageRequest):AsyncIterable<AdapterEvent>; steer?(connection:SessionConnection,text:string):Promise<void>; interrupt(connection:SessionConnection):Promise<void>; respondToApproval(connection:SessionConnection,response:{approvalId:string; approved:boolean}):Promise<void>; fork?(connection:SessionConnection,request?:ConnectionRequest):Promise<SessionConnection>; close(connection:SessionConnection):Promise<void> }
 const capabilities:SessionCapabilities = {resume:true,fork:true,streaming:true,steerWhileRunning:true,interrupt:true,approvals:true,structuredEvents:true,mcp:true};
 /** Deterministic simulator: [approve] pauses; [fail] fails; each response streams three steps. */
 export class FakeAdapter implements CodingAgentAdapter {
   readonly capabilities = capabilities;
-  private approvals = new Map<string,(approved:boolean)=>void>();
-  private messages = new Map<string,SendMessageRequest>();
+  private approvals = new Map<string|null,(approved:boolean)=>void>();
+  private messages = new Map<string|null,SendMessageRequest>();
   constructor(readonly provider:Provider, private delay=30) {}
   async detect(){return {available:true};} async listExistingSessions(){return [];}
   async start(){return {providerSessionId:`fake-${this.provider}-${randomUUID()}`};}
@@ -63,6 +64,8 @@ export class SessionManager {
   assertCanWrite(sessionId:string|undefined,drawingId:string){if(!sessionId||!this.sessions.some(s=>s.id===sessionId))return;const attachment=this.attachments.find(a=>a.sessionId===sessionId&&a.drawingId===drawingId);if(attachment?.access!=='write')throw new DrawingError('Session requires a write attachment for this drawing',403,{code:'DRAWING_ACCESS_DENIED',sessionId,drawingId,access:attachment?.access??'none'});}
   timeline(id?:string){return structuredClone(this.events.filter(e=>!id||e.sessionId===id));}
   private adapter(s:AgentSession){const a=this.adapters.find(a=>a.provider===s.provider);if(!a)throw new DrawingError('Provider unavailable',409);return a;}
+  private context(s:Pick<AgentSession,'id'|'cwd'>):ConnectionRequest{return {sessionId:s.id,cwd:s.cwd,workspaceRoot:this.store.root};}
+  private async connection(s:AgentSession){return s.providerSessionId ? this.adapter(s).connect(s.providerSessionId,this.context(s)) : this.adapter(s).start(this.context(s));}
   private require(s:AgentSession,key:keyof SessionCapabilities){if(!s.capabilities[key])throw new DrawingError(`Adapter capability unavailable: ${key}`,409);}
   private async emit(id:string,type:string,details:Record<string,unknown>={}) {const s=this.sessions.find(s=>s.id===id)!;s.updatedAt=s.lastActivityAt=new Date().toISOString();const event:SessionEvent={eventId:randomUUID(),timestamp:s.updatedAt,type,sessionId:id,provider:s.provider,providerSessionId:s.providerSessionId,...details};this.events.push(event);await this.persist();for(const fn of this.listeners)try{fn(structuredClone(event));}catch{}return event;}
   private async status(id:string,status:SessionStatus){const s=this.sessions.find(s=>s.id===id)!;s.status=status;await this.emit(id,'session_status',{status});}
@@ -71,19 +74,60 @@ export class SessionManager {
     const cwd=resolve(this.store.root,input.cwd??'.'),rel=relative(this.store.root,cwd);if(isAbsolute(rel)||rel==='..'||rel.startsWith(`..${sep}`))throw new DrawingError('Working directory must be inside workspace');
     const a=this.adapters.find(a=>a.provider===input.provider);if(!a)throw new DrawingError('Provider unavailable',409);
     if(input.providerSessionId&&!a.capabilities.resume)throw new DrawingError('Adapter capability unavailable: resume',409);
-    const c=input.providerSessionId?await a.connect(input.providerSessionId):await a.start({cwd});const now=new Date().toISOString();const s:AgentSession={id:randomUUID(),provider:a.provider,providerSessionId:c.providerSessionId,title:input.title?.trim()||`${a.provider} session`,cwd,workspaceMode:input.workspaceMode??'shared',status:'idle',capabilities:{...a.capabilities},createdAt:now,updatedAt:now,lastActivityAt:now};this.sessions.push(s);this.connections.set(s.id,c);await this.emit(s.id,'session_created');return this.get(s.id);
+    const availability=await a.detect();if(!availability.available)throw new DrawingError(availability.reason??'Provider unavailable',409);
+    const id=randomUUID(),context={sessionId:id,cwd,workspaceRoot:this.store.root};
+    const c=input.providerSessionId?await a.connect(input.providerSessionId,context):await a.start(context);const now=new Date().toISOString();const s:AgentSession={id,provider:a.provider,providerSessionId:c.providerSessionId,title:input.title?.trim()||`${a.provider} session`,cwd,workspaceMode:input.workspaceMode??'shared',status:'idle',capabilities:{...a.capabilities},createdAt:now,updatedAt:now,lastActivityAt:now};this.sessions.push(s);this.connections.set(s.id,c);await this.emit(s.id,'session_created');return this.get(s.id);
   }
-  async connect(id:string){const s=this.get(id);this.require(s,'resume');if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Session is busy',409);this.connections.set(id,await this.adapter(s).connect(s.providerSessionId));await this.status(id,'idle');return this.get(id);}
+  async connect(id:string){const s=this.get(id);this.require(s,'resume');if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Session is busy',409);this.connections.set(id,await this.connection(s));await this.status(id,'idle');return this.get(id);}
   async rename(id:string,title:string){this.get(id);if(typeof title!=='string'||!title.trim()||title.length>200)throw new DrawingError('Invalid title');this.sessions.find(s=>s.id===id)!.title=title.trim();await this.emit(id,'session_renamed');return this.get(id);}
   async attach(id:string,drawingId:string,options:Partial<Pick<Attachment,'role'|'access'>>={}){this.get(id);const d=await this.store.get(drawingId);const role=options.role??'primary',access=options.access??'write';if(!['primary','reference','scratch'].includes(role)||!['read','write'].includes(access))throw new DrawingError('Invalid attachment');let a=this.attachments.find(a=>a.sessionId===id&&a.drawingId===d.record.id);if(a){a.role=role;a.access=access;}else{a={sessionId:id,drawingId:d.record.id,role,access,lastSentRevision:null,attachedAt:new Date().toISOString()};this.attachments.push(a);}await this.emit(id,'drawing_attached',{drawingId:d.record.id});return structuredClone(a);}
   async detach(id:string,drawingId:string){this.get(id);this.attachments=this.attachments.filter(a=>a.sessionId!==id||a.drawingId!==drawingId);await this.emit(id,'drawing_detached',{drawingId});}
   async send(id:string,text:string){const s=this.get(id);if(typeof text!=='string'||!text.trim()||text.length>100000)throw new DrawingError('Message required (maximum 100000 characters)');if(['closed','unavailable','starting'].includes(s.status)||this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Session is not idle',409);this.queue.push({id,text});await this.emit(id,'message_queued',{text});this.pump();return {queued:true};}
   private pump(){for(const q of [...this.queue]){const s=this.get(q.id);if(this.runs.size>=this.limits.global)break;if([...this.runs.keys()].filter(id=>this.get(id).provider===s.provider).length>=(this.limits.perProvider[s.provider]??this.limits.global))continue;this.queue.splice(this.queue.indexOf(q),1);const run={controller:new AbortController(),turnId:randomUUID()};this.runs.set(q.id,run);void this.run(q,run);}}
-  private async run(q:{id:string;text:string},run:{controller:AbortController;turnId:string}){const s=this.get(q.id),a=this.adapter(s);try{await this.status(q.id,'running');let c=this.connections.get(q.id);if(!c){this.require(s,'resume');c=await a.connect(s.providerSessionId);this.connections.set(q.id,c);}const drawings=[];for(const attachment of this.attachments.filter(a=>a.sessionId===q.id)){const d=await this.store.get(attachment.drawingId);attachment.lastSentRevision=d.record.revision;drawings.push({attachment:{...attachment},drawing:d});}await this.emit(q.id,'turn_started',{turnId:run.turnId,text:q.text,drawings});for await(const event of a.send(c,{text:q.text,signal:run.controller.signal,drawings})){if(run.controller.signal.aborted)break;if(event.type==='approval_requested'){this.pending.set(q.id,event.approvalId!);await this.status(q.id,'awaiting_approval');}if(event.type==='approval_resolved'){this.pending.delete(q.id);await this.status(q.id,'running');}await this.emit(q.id,event.type,{...event,turnId:run.turnId});}await this.status(q.id,run.controller.signal.aborted?'interrupted':'idle');}catch(e){await this.emit(q.id,'session_error',{turnId:run.turnId,text:(e as Error).message});await this.status(q.id,run.controller.signal.aborted?'interrupted':'failed');}finally{this.pending.delete(q.id);this.runs.delete(q.id);this.pump();}}
+  private async run(q:{id:string;text:string},run:{controller:AbortController;turnId:string}){
+    const s=this.get(q.id),a=this.adapter(s);
+    try{
+      await this.status(q.id,'running');let c=this.connections.get(q.id);
+      if(!c){this.require(s,'resume');c=await this.connection(s);this.connections.set(q.id,c);}
+      const drawings=[];
+      for(const attachment of this.attachments.filter(a=>a.sessionId===q.id)){
+        const d=await this.store.get(attachment.drawingId);
+        const changes=attachment.lastSentRevision&&attachment.lastSentRevision!==d.record.revision?await this.store.changes(d.record.id,attachment.lastSentRevision):null;
+        drawings.push({attachment:{...attachment},drawing:d,changes});
+      }
+      await this.emit(q.id,'turn_started',{turnId:run.turnId,text:q.text,drawings});
+      let sent=false;
+      for await(const event of a.send(c,{text:q.text,signal:run.controller.signal,drawings})){
+        if(event.type==='provider_session'){
+          if(!event.providerSessionId||s.providerSessionId&&s.providerSessionId!==event.providerSessionId)throw new DrawingError('Unexpected provider session identity',500);
+          if(this.sessions.some(other=>other.id!==q.id&&other.provider===s.provider&&other.providerSessionId===event.providerSessionId))throw new DrawingError('Provider session already registered',409);
+          this.sessions.find(s=>s.id===q.id)!.providerSessionId=c.providerSessionId=event.providerSessionId;
+          await this.emit(q.id,'provider_session',{turnId:run.turnId});
+          continue;
+        }
+        if(run.controller.signal.aborted)break;
+        if(!sent){for(const context of drawings){const attachment=this.attachments.find(a=>a.sessionId===q.id&&a.drawingId===context.drawing.record.id);if(attachment)attachment.lastSentRevision=context.drawing.record.revision;}sent=true;}
+        if(event.type==='approval_requested'){this.pending.set(q.id,event.approvalId!);await this.status(q.id,'awaiting_approval');}
+        if(event.type==='approval_resolved'){this.pending.delete(q.id);await this.status(q.id,'running');}
+        // Attribution belongs to the manager, never arbitrary provider payloads.
+        const {providerSessionId:_,sessionId:__,provider:___,...details}=event;
+        await this.emit(q.id,event.type,{...details,turnId:run.turnId});
+      }
+      await this.status(q.id,run.controller.signal.aborted?'interrupted':'idle');
+    }catch(e){await this.emit(q.id,'session_error',{turnId:run.turnId,text:(e as Error).message});await this.status(q.id,run.controller.signal.aborted?'interrupted':'failed');}
+    finally{this.pending.delete(q.id);this.runs.delete(q.id);this.pump();}
+  }
   async interrupt(id:string){const s=this.get(id);this.require(s,'interrupt');this.queue=this.queue.filter(q=>q.id!==id);const run=this.runs.get(id);run?.controller.abort();const c=this.connections.get(id);if(c)await this.adapter(s).interrupt(c);if(!run)await this.status(id,'interrupted');}
   async approve(id:string,approvalId:string,approved:boolean){const s=this.get(id);this.require(s,'approvals');if(this.pending.get(id)!==approvalId)throw new DrawingError('Approval not found',404);this.pending.delete(id);await this.adapter(s).respondToApproval(this.connections.get(id)!,{approvalId,approved});}
   async steer(id:string,text:string){const s=this.get(id);this.require(s,'steerWhileRunning');if(!this.runs.has(id))throw new DrawingError('Session is not running',409);await this.adapter(s).steer!(this.connections.get(id)!,text);await this.emit(id,'message_steered',{text});}
-  async fork(id:string){const s=this.get(id);this.require(s,'fork');if(this.runs.has(id))throw new DrawingError('Session is busy',409);const c=this.connections.get(id)??await this.adapter(s).connect(s.providerSessionId);const fork=await this.adapter(s).fork!(c);const next=await this.start({...s,title:`${s.title} (fork)`,providerSessionId:fork.providerSessionId});for(const a of this.attached(id))await this.attach(next.id,a.drawingId,a);return next;}
+  async fork(id:string){
+    const s=this.get(id);this.require(s,'fork');if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Session is busy',409);
+    const c=this.connections.get(id)??await this.connection(s),nextId=randomUUID();
+    const connection=await this.adapter(s).fork!(c,this.context({...s,id:nextId}));
+    const now=new Date().toISOString(),next:AgentSession={...s,id:nextId,title:`${s.title} (fork)`,providerSessionId:connection.providerSessionId,status:'idle',createdAt:now,updatedAt:now,lastActivityAt:now};
+    this.sessions.push(next);this.connections.set(nextId,connection);await this.emit(nextId,'session_created');
+    for(const a of this.attached(id))await this.attach(nextId,a.drawingId,a);return this.get(nextId);
+  }
   async archive(id:string){this.get(id);this.sessions.find(s=>s.id===id)!.archived=true;await this.emit(id,'session_archived');}
   async close(id:string){await this.interrupt(id);while(this.runs.has(id))await new Promise(r=>setTimeout(r,5));const s=this.get(id),c=this.connections.get(id);if(c)await this.adapter(s).close(c);this.connections.delete(id);await this.status(id,'closed');}
   async forget(id:string){if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Close session before forgetting',409);this.get(id);this.sessions=this.sessions.filter(s=>s.id!==id);this.attachments=this.attachments.filter(a=>a.sessionId!==id);this.events=this.events.filter(e=>e.sessionId!==id);await this.persist();}
