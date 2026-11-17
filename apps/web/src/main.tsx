@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Excalidraw, serializeAsJSON } from '@excalidraw/excalidraw';
+import { Excalidraw, restore, serializeAsJSON } from '@excalidraw/excalidraw';
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
 import type { Drawing, DrawingRecord, Scene } from '../../../packages/core/src/index.ts';
 import '@excalidraw/excalidraw/index.css';
@@ -21,7 +21,11 @@ function App() {
   async function refresh() { const list = await request<DrawingRecord[]>(); setDrawings(list); return list; }
   async function load(id: string) {
     if (pending.current || saving.current) { alert('Wait for your drawing to finish saving before switching.'); return; }
-    const next = await request<Drawing>(`/${id}`); active.current = next; fingerprint.current = JSON.stringify(next.scene); setDrawing(next); setStatus('Saved');
+    const next = await request<Drawing>(`/${id}`);
+    const restored = restore(next.scene as unknown as Parameters<typeof restore>[0], null, null);
+    // Use the same restored scene and serializer as onChange, including Excalidraw defaults.
+    const scene = JSON.parse(serializeAsJSON(restored.elements, restored.appState, restored.files, 'local')) as Scene;
+    active.current = next; fingerprint.current = JSON.stringify(scene); setDrawing({ ...next, scene }); setStatus('Saved');
     history.replaceState(null,'',`/#drawing=${id}`);
   }
   async function save() {
