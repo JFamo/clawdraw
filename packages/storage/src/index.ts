@@ -30,7 +30,8 @@ export class DrawingStore {
       const path = join(this.root, name); await mkdir(path, { recursive: true });
       if ((await lstat(path)).isSymbolicLink()) throw new DrawingError('Workspace directories must not be symlinks');
     }
-    try { await readFile(join(this.root, 'clawdraw.json')); } catch { await atomicWrite(join(this.root, 'clawdraw.json'), JSON.stringify({ version: 1 })); }
+    try {const config=JSON.parse(await this.safeRead(join(this.root,'clawdraw.json')));if(config.version!==1)throw new DrawingError('Unsupported workspace version; upgrade Clawdraw',409);}
+    catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')await atomicWrite(join(this.root,'clawdraw.json'),JSON.stringify({version:1}));else throw e;}
   }
   private async records(): Promise<DrawingRecord[]> {
     const names = await readdir(join(this.root, 'drawings'));
@@ -38,7 +39,7 @@ export class DrawingStore {
       const path = join(this.root, 'drawings', n);
       if ((await lstat(path)).isSymbolicLink()) throw new DrawingError('Sidecars must not be symlinks');
       const r = JSON.parse(await readFile(path, 'utf8')) as DrawingRecord;
-      if (!/^[a-z0-9-]+$/.test(r.slug) || !/^[a-f0-9-]+$/.test(r.id)) throw new DrawingError('Invalid drawing metadata');
+      if (!r||!/^[a-z0-9-]+$/.test(r.slug) || !/^[a-f0-9-]{36}$/.test(r.id)||!Number.isSafeInteger(r.revisionSequence)||r.revisionSequence<1||typeof r.revision!=='string'||!new RegExp(`^${r.revisionSequence}-[a-f0-9]{64}$`).test(r.revision)||typeof r.title!=='string'||!r.title.trim()||r.title.length>200||!['createdAt','updatedAt'].every(k=>typeof r[k as keyof DrawingRecord]==='string'&&Number.isFinite(Date.parse(r[k as keyof DrawingRecord] as string)))||r.canonicalPath!==`drawings/${r.slug}.excalidraw`) throw new DrawingError('Invalid drawing metadata; preserve sidecar and restore from backup',500);
       return r;
     }));
   }

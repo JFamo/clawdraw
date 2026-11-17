@@ -13,11 +13,11 @@ async function setup(limit=4){
 async function until(fn:()=>boolean){const deadline=Date.now()+5000;while(!fn()){if(Date.now()>deadline)throw new Error('Timed out');await new Promise(r=>setTimeout(r,5));}}
 test('concurrent sessions preserve event attribution, attachments, failure and interruption isolation',async()=>{
   const f=await setup();try{
-    const a=await f.manager.start({provider:'claude'}),b=await f.manager.start({provider:'codex',workspaceMode:'worktree'}),c=await f.manager.start({provider:'claude'});
+    const a=await f.manager.start({provider:'claude'}),b=await f.manager.start({provider:'codex',workspaceMode:'shared'}),c=await f.manager.start({provider:'claude'});
     const drawing=await f.store.create('Shared');await f.manager.attach(a.id,drawing.record.id);await f.manager.attach(b.id,drawing.record.id,{access:'read',role:'reference'});
     await Promise.all([f.manager.send(a.id,'[approve]'),f.manager.send(b.id,'hello'),f.manager.send(c.id,'[fail]')]);await until(()=>f.manager.timeline(a.id).some(e=>e.type==='approval_requested'));await f.manager.interrupt(a.id);
     await until(()=>f.manager.get(b.id).status==='idle'&&f.manager.get(c.id).status==='failed'&&f.manager.get(a.id).status==='interrupted');
-    assert.equal(f.manager.attached(b.id)[0].lastSentRevision,drawing.record.revision);for(const s of [a,b,c])assert.ok(f.manager.timeline(s.id).every(e=>e.sessionId===s.id&&e.providerSessionId===s.providerSessionId));assert.equal(f.manager.get(b.id).workspaceMode,'worktree');
+    assert.equal(f.manager.attached(b.id)[0].lastSentRevision,drawing.record.revision);for(const s of [a,b,c])assert.ok(f.manager.timeline(s.id).every(e=>e.sessionId===s.id&&e.providerSessionId===s.providerSessionId));assert.equal(f.manager.get(b.id).workspaceMode,'shared');
   }finally{await f.cleanup();}
 });
 test('limits queue work, approvals are scoped, persistence reconnects and forks attachments',async()=>{

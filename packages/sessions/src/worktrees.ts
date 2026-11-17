@@ -15,6 +15,7 @@ export class Worktrees {
  private git(cwd:string,args:string[]){return exec('git',['-C',cwd,...args],{shell:false,timeout:30000,maxBuffer:4*1024*1024});}
  private async base(){const path=join(this.root,'.clawdraw','worktrees');await containedDirectory(this.root,path);await mkdir(path,{recursive:true});if((await lstat(path)).isSymbolicLink())throw new DrawingError('Managed worktree directory must not be a symlink');await containedDirectory(this.root,path);return realpath(path);}
  async create(id:string,cwd:string){
+  if(!/^[a-f0-9-]{36}$/.test(id))throw new DrawingError('Invalid managed worktree identity');
   const base=await this.base(),path=join(base,id),branch=`clawdraw/${id}`;
   const top=(await this.git(cwd,['rev-parse','--show-toplevel'])).stdout.trim();
   if(await realpath(top)!==await realpath(this.root))throw new DrawingError('Worktree source must be the workspace repository');
