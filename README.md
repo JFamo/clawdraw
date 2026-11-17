@@ -26,5 +26,18 @@ waiting. Resources include `clawdraw://drawings/{id}/preview.svg`. SVG previews
 approximate geometry/text; images are placeholders and hand-drawn styling is
 omitted. Canonical JSON retains full fidelity. Set `CLAWDRAW_SESSION_ID`,
 `CLAWDRAW_PROVIDER` and `CLAWDRAW_PROVIDER_SESSION_ID` for attribution; otherwise
-writes use `external-anonymous`. Selection and attached sessions are empty until
-a session provider is configured. Vendor adapters arrive in later milestones.
+writes use `external-anonymous`.
+
+Managed Claude sessions use the optional, pinned Claude Agent SDK. Set
+`ANTHROPIC_API_KEY` before starting the daemon. Use `pnpm start sessions start
+--provider claude`, `sessions discover claude`, or import with
+`sessions start --provider claude --provider-session-id <uuid>`.
+Resume, permissions, interruption, forks and concurrent sessions preserve local
+Claude transcripts and drawing attachments. Workspace/user hooks and MCP config
+are disabled; Clawdraw injects its own MCP server. Permissions require user
+decisions; steering and structured question forms are unavailable.
+
+Set `CLAWDRAW_ADAPTERS=fake` before daemon startup for deterministic development
+sessions (including simulated Codex). Codex's real adapter remains deferred.
+Credential-free tests mock the SDK; opt into a billable live smoke with
+`CLAWDRAW_LIVE_CLAUDE=1 node --import tsx --test packages/adapters/claude.live.test.ts`.

@@ -117,7 +117,7 @@ export class SessionManager {
         if(event.type==='approval_requested'){const approvals=this.pending.get(q.id)??new Set<string>();approvals.add(event.approvalId!);this.pending.set(q.id,approvals);await this.status(q.id,'awaiting_approval');}
         if(event.type==='approval_resolved'){this.pending.get(q.id)?.delete(event.approvalId!);if(!this.pending.get(q.id)?.size){this.pending.delete(q.id);await this.status(q.id,'running');}}
         // Attribution belongs to the manager, never arbitrary provider payloads.
-        const {providerSessionId:_,sessionId:__,provider:___,...details}=event;
+        const {providerSessionId:_,sessionId:__,provider:___,eventId:____,timestamp:_____,...details}=event;
         await this.emit(q.id,event.type,{...details,turnId:run.turnId});
       }
       this.pending.delete(q.id);this.runs.delete(q.id);

@@ -14,4 +14,9 @@
   WebSockets use `clawdraw` plus the token as subprotocols; reconnecting clients
   fetch the latest scene. Dirty browsers retain local work on remote changes.
 - Creation emits Excalidraw 0.18 portable defaults behind the stable operation
-  API; browser restoration supplies UI state. Agent adapters remain deferred.
+  API; browser restoration supplies UI state.
+- Claude's optional SDK loads only on use. Each active session owns a query,
+  cancellation and approval queue. The registry persists confirmed provider IDs
+  before subsequent events; unstarted sessions keep a null ID. Resume and fork
+  use official transcript APIs. MCP receives per-session attribution and the
+  workspace root; drawing turns include semantic revisions, diffs and preview URIs.

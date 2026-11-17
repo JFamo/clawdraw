@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {ClaudeAdapter,type ClaudeSdk,type ClaudeOptions} from './claude/src/index.ts';
 import {SessionManager} from '../sessions/src/index.ts';
 import {DrawingStore} from '../storage/src/index.ts';
+import {startServer} from '../server/src/index.ts';
 
 const until=async(predicate:()=>boolean)=>{const end=Date.now()+5000;while(!predicate()){assert.ok(Date.now()<end,'Timed out waiting for session');await new Promise(r=>setTimeout(r,5));}};
 class Fixture implements ClaudeSdk {
@@ -17,8 +18,9 @@ class Fixture implements ClaudeSdk {
       const id=options.resume??options.sessionId!;
       if(options.resume&&!self.sessions.has(id))throw new Error('Unknown transcript');
       self.sessions.add(id);yield {type:'system',subtype:'init',session_id:id};
+      if(prompt.includes('[parallel]'))await Promise.all(['first','second'].map(toolUseID=>options.canUseTool('Write',{file_path:toolUseID},{signal:options.abortController.signal,toolUseID})));
       if(prompt.includes('[approval]')){
-        const decision=await options.canUseTool('Bash',{command:'SECRET_DO_NOT_LOG'},{signal:options.abortController.signal,toolUseID:'tool-1'});
+        const decision=await options.canUseTool('Bash',{command:'echo fixture-key',token:'SECRET_DO_NOT_LOG'},{signal:options.abortController.signal,toolUseID:'tool-1'});
         if(decision.behavior==='deny'){yield {type:'result',subtype:'error_during_execution',is_error:true};return;}
       }
       if(prompt.includes('[wait]'))await new Promise<void>(r=>{if(options.abortController.signal.aborted)r();else options.abortController.signal.addEventListener('abort',()=>r(),{once:true});});
@@ -57,6 +59,8 @@ test('Claude concurrent turns stream once, persist initialization before message
     const registry=JSON.parse(await readFile(join(f.root,'.clawdraw/sessions.json'),'utf8'));
     assert.ok(registry.sessions.every((s:{providerSessionId:string})=>s.providerSessionId));
     assert.notEqual(f.manager.get(a.id).providerSessionId,f.manager.get(b.id).providerSessionId);
+    assert.equal((await f.manager.discover('claude')).length,2);
+    await assert.rejects(()=>f.manager.start({provider:'claude',providerSessionId:f.manager.get(a.id).providerSessionId!}),/already registered/);
     for(const s of [a,b]){const timeline=f.manager.timeline(s.id),messages=timeline.filter(e=>e.type==='message');assert.equal(messages.length,1);assert.equal(messages[0].text,`response:${s===a?'alpha':'beta'}`);assert.equal(messages[0].providerSessionId,f.manager.get(s.id).providerSessionId);assert.ok(timeline.findIndex(e=>e.type==='provider_session')<timeline.findIndex(e=>e.type==='message'));}
     assert.ok(!JSON.stringify(registry).includes('PRIVATE_REASONING'));
     const first=f.sdk.calls[0];assert.equal(first.options.settingSources.length,0);assert.equal(first.options.strictMcpConfig,true);assert.equal(first.options.permissionMode,'default');
@@ -81,6 +85,7 @@ test('Claude approvals are session scoped; deny, interrupt and provider failure 
     await f.manager.approve(a.id,aid,true);await until(()=>f.manager.get(a.id).status==='idle');assert.equal(f.manager.get(b.id).status,'awaiting_approval');
     await f.manager.approve(b.id,bid,false);await until(()=>f.manager.get(b.id).status==='failed');
     assert.ok(!JSON.stringify(f.manager.timeline()).includes('SECRET_DO_NOT_LOG'));
+    assert.ok(!JSON.stringify(f.manager.timeline()).includes('fixture-key'));
     await Promise.all([f.manager.send(a.id,'[wait]'),f.manager.send(b.id,'healthy')]);
     await until(()=>f.sdk.calls.some(c=>c.prompt==='[wait]')&&f.manager.get(b.id).status==='idle');await f.manager.interrupt(a.id);await until(()=>f.manager.get(a.id).status==='interrupted');
     await Promise.all([f.manager.send(a.id,'[fail]'),f.manager.send(b.id,'still healthy')]);await until(()=>f.manager.get(a.id).status==='failed'&&f.manager.timeline(b.id).some(e=>e.text==='response:still healthy')&&f.manager.get(b.id).status==='idle');
@@ -91,6 +96,27 @@ test('pending Claude sessions survive restart and workspace symlinks cannot esca
   const f=await setup(),outside=await mkdtemp(join(tmpdir(),'claude-outside-'));try{
     const s=await f.manager.start({provider:'claude'});const next=new SessionManager(f.store,[f.adapter()]);await next.init();await next.send(s.id,'first after restart');await until(()=>next.timeline(s.id).some(e=>e.type==='turn_completed')&&next.get(s.id).status==='idle');assert.ok(f.sdk.calls[0].options.sessionId);assert.equal(f.sdk.calls[0].options.resume,undefined);await next.shutdown();
     await symlink(outside,join(f.root,'escape'));await assert.rejects(()=>f.manager.start({provider:'claude',cwd:'escape'}),/inside workspace/);
+    await assert.rejects(()=>f.manager.discover('claude','escape'),/inside workspace/);
     await mkdir(join(f.root,'project'));await assert.rejects(()=>f.manager.start({provider:'claude',cwd:'project',providerSessionId:randomUUID()}),/not found/);
   }finally{await f.cleanup();await rm(outside,{recursive:true,force:true});}
+});
+test('multiple pending Claude approvals in one session resolve independently',async()=>{
+  const f=await setup();try{
+    const session=await f.manager.start({provider:'claude'});await f.manager.send(session.id,'[parallel]');
+    await until(()=>f.manager.timeline(session.id).filter(e=>e.type==='approval_requested').length===2);
+    const approvals=f.manager.timeline(session.id).filter(e=>e.type==='approval_requested');
+    await f.manager.approve(session.id,approvals[0].approvalId!,true);
+    await until(()=>f.manager.timeline(session.id).some(e=>e.type==='approval_resolved'));
+    assert.equal(f.manager.get(session.id).status,'awaiting_approval');
+    await f.manager.interrupt(session.id);await until(()=>f.manager.get(session.id).status==='interrupted');
+    await assert.rejects(()=>f.manager.approve(session.id,approvals[1].approvalId!,true),/not found/);
+  }finally{await f.cleanup();}
+});
+test('daemon selects real Claude with injected SDK and exposes project discovery',async()=>{
+  const f=await setup(),app=await startServer(f.root,0,undefined,[f.adapter()]);try{
+    const session=await app.sessions.start({provider:'claude'});await app.sessions.send(session.id,'daemon fixture');
+    await until(()=>app.sessions.timeline(session.id).some(e=>e.type==='turn_completed')&&app.sessions.get(session.id).status==='idle');
+    const response=await fetch(`${app.origin}/api/providers/claude/sessions`,{headers:{authorization:`Bearer ${app.token}`}});
+    assert.equal(response.status,200);assert.deepEqual(await response.json(),[{providerSessionId:app.sessions.get(session.id).providerSessionId}]);
+  }finally{await new Promise<void>(r=>app.server.close(()=>r()));await f.cleanup();}
 });
