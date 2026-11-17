@@ -1,6 +1,6 @@
 # Clawdraw Project Specification
 
-Status: Planning draft  
+Status: Implemented baseline; credentialed provider smoke tests remain opt-in
 Last updated: 2026-11-17
 
 ## 1. Summary
