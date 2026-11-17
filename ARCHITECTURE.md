@@ -8,5 +8,10 @@
   A mismatched/corrupt canonical file is quarantined and the committed snapshot restored.
 - Stable filenames survive title changes. Delete moves files to local trash.
   History retention is unlimited for now. Ports are assigned by the OS.
-- Full-scene stale writes are rejected. Element operations and live WebSocket
-  synchronization belong to Milestone 2; agent sessions belong to later milestones.
+- Full-scene stale writes are rejected; validated element operations rebase only
+  disjoint changes against snapshots. Binding repairs count as element changes.
+- Accepted writes append attributed JSONL events and broadcast `/api/events`.
+  WebSockets use `clawdraw` plus the token as subprotocols; reconnecting clients
+  fetch the latest scene. Dirty browsers retain local work on remote changes.
+- Creation emits Excalidraw 0.18 portable defaults behind the stable operation
+  API; browser restoration supplies UI state. Agent adapters remain deferred.

@@ -4,18 +4,24 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { startServer } from '../../../packages/server/src/index.ts';
 import { DrawingStore } from '../../../packages/storage/src/index.ts';
+import { DrawingError, semanticScene, type Drawing } from '../../../packages/core/src/index.ts';
+import { randomUUID } from 'node:crypto';
 
 const args = process.argv.slice(2); const rootAt = args.indexOf('--workspace');
 const root = rootAt >= 0 ? args.splice(rootAt,2)[1]! : process.cwd();
 const command = args.shift() ?? 'open';
 try {
   const store = new DrawingStore(root); await store.init();
+  let existing: {origin:string;token:string} | undefined;
+  try { const candidate = JSON.parse(await readFile(join(root,'.clawdraw/daemon.json'),'utf8')); const parsed = new URL(candidate.origin); if (parsed.hostname === '127.0.0.1' && parsed.protocol === 'http:' && typeof candidate.token === 'string') { const response = await fetch(`${candidate.origin}/api/drawings`,{headers:{authorization:`Bearer ${candidate.token}`},signal:AbortSignal.timeout(1000)}); if (response.ok) existing = candidate; } } catch {}
+  async function remote<T>(path = '',method = 'GET',body?: unknown): Promise<T> {
+    const response = await fetch(`${existing!.origin}/api/drawings${path}`,{method,headers:{authorization:`Bearer ${existing!.token}`,'content-type':'application/json'},body:body === undefined ? undefined : JSON.stringify(body)});
+    const result = await response.json(); if (!response.ok) throw new DrawingError(result.error,response.status,result.conflict); return result;
+  }
   if (command === 'open') {
     const noBrowser = args.includes('--no-browser');
     const selected = args.find(arg => !arg.startsWith('--'));
     const drawing = selected ? (await store.get(selected)).record : (await store.list())[0] ?? (await store.create('Untitled')).record;
-    let existing: {origin:string;token:string} | undefined;
-    try { const candidate = JSON.parse(await readFile(join(root,'.clawdraw/daemon.json'),'utf8')); const parsed = new URL(candidate.origin); if (parsed.hostname === '127.0.0.1' && parsed.protocol === 'http:' && typeof candidate.token === 'string') { const response = await fetch(`${candidate.origin}/api/drawings`,{headers:{authorization:`Bearer ${candidate.token}`},signal:AbortSignal.timeout(1000)}); if (response.ok) existing = candidate; } } catch {}
     const daemon = existing ? undefined : await startServer(root); const base = existing ? `${existing.origin}/#token=${existing.token}` : daemon!.url; const url = `${base}&drawing=${drawing.id}`;
     console.log(url);
     if (!noBrowser) {
@@ -25,13 +31,20 @@ try {
     if (daemon) for (const signal of ['SIGINT','SIGTERM'] as const) process.once(signal,() => daemon.server.close(() => process.exit(0)));
   } else if (command === 'drawings') {
     const action = args.shift(); const id = args.shift();
-    if (action === 'list') console.log(JSON.stringify(await store.list(),null,2));
-    else if (action === 'create' && id) console.log(JSON.stringify(await store.create(id),null,2));
-    else if (action === 'rename' && id && args[0]) console.log(await store.rename(id,args[0]));
-    else if (action === 'duplicate' && id) console.log((await store.duplicate(id,args[0])).record);
-    else if (action === 'delete' && id) await store.delete(id);
-    else if (action === 'export' && id) { const data = JSON.stringify((await store.get(id)).scene,null,2); if (args[0]) await writeFile(args[0],data,{ flag:'wx' }); else console.log(data); }
-    else if (action === 'import' && id) console.log((await store.create(args[0] ?? 'Imported',JSON.parse(await readFile(id,'utf8')))).record);
-    else throw new Error('Usage: clawdraw drawings list|create <title>|rename <id> <title>|duplicate <id>|delete <id>|import <file> [title]|export <id> [file]');
+    if (action === 'list') console.log(JSON.stringify(existing ? await remote() : await store.list(),null,2));
+    else if (action === 'create' && id) console.log(JSON.stringify(existing ? await remote('','POST',{title:id}) : await store.create(id),null,2));
+    else if (action === 'rename' && id && args[0]) console.log(existing ? await remote(`/${id}`,'PATCH',{title:args[0]}) : await store.rename(id,args[0]));
+    else if (action === 'duplicate' && id) console.log(existing ? await remote(`/${id}/duplicate`,'POST',{title:args[0]}) : (await store.duplicate(id,args[0])).record);
+    else if (action === 'delete' && id) { if (existing) await remote(`/${id}`,'DELETE'); else await store.delete(id); }
+    else if (action === 'get' && id) { const drawing = existing ? await remote<Drawing>(`/${id}`) : await store.get(id); console.log(JSON.stringify(args.includes('--semantic') ? {...drawing,scene:semanticScene(drawing.scene)} : drawing,null,2)); }
+    else if (action === 'changes' && id && args[0]) console.log(JSON.stringify(existing ? await remote(`/${id}/changes?from=${encodeURIComponent(args[0])}${args[1] ? `&to=${encodeURIComponent(args[1])}` : ''}`) : await store.changes(id,args[0],args[1]),null,2));
+    else if (action === 'apply' && id && args[0]) {
+      let data = ''; if (args[0] === '-') { for await (const chunk of process.stdin) data += chunk; } else data = await readFile(args[0],'utf8');
+      const input = JSON.parse(data); const mutation = {...input,drawingId:id,clientMutationId:input.clientMutationId ?? randomUUID(),source:input.source ?? (input.sourceSessionId ? 'session' : 'cli')};
+      console.log(JSON.stringify(existing ? await remote(`/${id}/operations`,'POST',mutation) : await store.apply(mutation),null,2));
+    }
+    else if (action === 'export' && id) { const data = JSON.stringify((existing ? await remote<Drawing>(`/${id}`) : await store.get(id)).scene,null,2); if (args[0]) await writeFile(args[0],data,{ flag:'wx' }); else console.log(data); }
+    else if (action === 'import' && id) { const title = args[0] ?? 'Imported', scene = JSON.parse(await readFile(id,'utf8')); console.log(existing ? await remote('','POST',{title,scene}) : (await store.create(title,scene)).record); }
+    else throw new Error('Usage: clawdraw drawings list|create <title>|get <id> [--semantic]|changes <id> <from> [to]|apply <id> <mutation.json|->|rename <id> <title>|duplicate <id>|delete <id>|import <file> [title]|export <id> [file]');
   } else throw new Error('Usage: clawdraw open [drawing] [--workspace path] [--no-browser] | drawings …');
-} catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
+} catch (error) { console.error(error instanceof DrawingError && error.details ? JSON.stringify({error:error.message,conflict:error.details}) : error instanceof Error ? error.message : error); process.exitCode = 1; }
