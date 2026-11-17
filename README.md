@@ -8,3 +8,5 @@ The browser supports named drawings, autosave, import/export, duplicate, rename,
 history restore, and recoverable deletion. Drawings are standard files in
 `drawings/`; `.clawdraw/` contains snapshots, quarantine, and trash. Export unsaved
 work before reloading after a save conflict. Agent adapters are not implemented.
+After an unclean shutdown, remove `.clawdraw/write.lock` only after confirming
+that no Clawdraw process is running. Repeated `open` commands reuse the daemon.

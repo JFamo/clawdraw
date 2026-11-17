@@ -1,9 +1,9 @@
 import { createServer, type IncomingMessage } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, rm } from 'node:fs/promises';
 import { join, resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { DrawingStore } from '../../storage/src/index.ts';
+import { DrawingStore, atomicWrite } from '../../storage/src/index.ts';
 import { DrawingError } from '../../core/src/index.ts';
 
 export async function startServer(root: string, port = 0) {
@@ -45,5 +45,8 @@ export async function startServer(root: string, port = 0) {
   await new Promise<void>((resolve,reject) => { server.once('error',reject); server.listen(port,'127.0.0.1',resolve); });
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('No server address');
   origin = `http://127.0.0.1:${address.port}`;
+  const discovery = join(store.root,'.clawdraw','daemon.json');
+  await atomicWrite(discovery,JSON.stringify({origin,token,pid:process.pid}));
+  server.on('close',() => { void readFile(discovery,'utf8').then(data => { if (JSON.parse(data).token === token) return rm(discovery,{force:true}); }).catch(() => {}); });
   return { server, store, origin, token, url: `${origin}/#token=${token}` };
 }

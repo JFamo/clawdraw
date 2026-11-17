@@ -13,7 +13,15 @@ export class DrawingStore {
   readonly root: string;
   private queue: Promise<unknown> = Promise.resolve();
   constructor(root: string) { this.root = resolve(root); }
-  private exclusive<T>(fn: () => Promise<T>): Promise<T> { const result = this.queue.then(fn); this.queue = result.catch(() => {}); return result; }
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(async () => {
+      const lock = join(this.root,'.clawdraw','write.lock');
+      try { await writeFile(lock,String(process.pid),{flag:'wx'}); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new DrawingError('Workspace is busy. Retry; after an unclean shutdown remove .clawdraw/write.lock only when no Clawdraw process is running.',409); throw error; }
+      try { return await fn(); } finally { await rm(lock,{force:true}); }
+    });
+    this.queue = result.catch(() => {}); return result;
+  }
   async init() {
     for (const name of ['drawings', '.clawdraw', '.clawdraw/history', '.clawdraw/trash', '.clawdraw/quarantine']) {
       const path = join(this.root, name); await mkdir(path, { recursive: true });
@@ -36,7 +44,8 @@ export class DrawingStore {
   private path(r: DrawingRecord) { return join(this.root, 'drawings', `${r.slug}.excalidraw`); }
   private sidecar(r: DrawingRecord) { return join(this.root, 'drawings', `${r.slug}.clawdraw.json`); }
   private async safeRead(path: string) { if ((await lstat(path)).isSymbolicLink()) throw new DrawingError('Drawing files must not be symlinks'); return readFile(path, 'utf8'); }
-  async get(id: string): Promise<Drawing> {
+  get(id: string): Promise<Drawing> { return this.exclusive(() => this.readDrawing(id)); }
+  private async readDrawing(id: string): Promise<Drawing> {
     const record = await this.record(id);
     try {
       const scene = validateScene(JSON.parse(await this.safeRead(this.path(record))));
@@ -60,7 +69,7 @@ export class DrawingStore {
   }); }
   private title(title: string) { if (typeof title !== 'string' || !title.trim() || title.length > 200) throw new DrawingError('Title must contain 1–200 characters'); return title.trim(); }
   save(id: string, base: string, scene: unknown) { return this.exclusive(async () => {
-    const current = await this.get(id); if (current.record.revision !== base) throw new DrawingError('Drawing changed. Reload before saving; your local work is retained.', 409);
+    const current = await this.readDrawing(id); if (current.record.revision !== base) throw new DrawingError('Drawing changed. Reload before saving; your local work is retained.', 409);
     return this.commit(current.record, validateScene(scene));
   }); }
   private async commit(previous: DrawingRecord, scene: Scene): Promise<Drawing> {
