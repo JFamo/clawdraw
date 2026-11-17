@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { readFile, rename } from 'node:fs/promises';
+import { join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { DrawingError } from '../../core/src/index.ts';
 import { atomicWrite, type DrawingStore } from '../../storage/src/index.ts';
+import { validateRegistry } from './validation.ts';
 
 export type Provider = 'claude' | 'codex';
 export type SessionStatus = 'starting'|'idle'|'running'|'awaiting_approval'|'interrupted'|'failed'|'closed'|'unavailable';
@@ -43,11 +44,19 @@ export class SessionManager {
   private runs=new Map<string,{controller:AbortController;turnId:string}>(); private queue:{id:string;text:string}[]=[];
   private connections=new Map<string,SessionConnection>(); private pending=new Map<string,string>();
   constructor(readonly store:DrawingStore, readonly adapters:CodingAgentAdapter[]=[new FakeAdapter('claude'),new FakeAdapter('codex')],readonly limits:{global:number;perProvider:Partial<Record<Provider,number>>}={global:4,perProvider:{claude:2,codex:2}}) {if(!Number.isInteger(limits.global)||limits.global<1||Object.values(limits.perProvider).some(n=>!Number.isInteger(n)||n!<1))throw new DrawingError('Concurrency limits must be positive integers');}
-  async init(){try {const data=JSON.parse(await readFile(join(this.store.root,'.clawdraw/sessions.json'),'utf8'));this.sessions=data.sessions;this.attachments=data.attachments;this.events=data.events??[];for(const s of this.sessions)if(['starting','running','awaiting_approval'].includes(s.status))s.status='interrupted';await this.persist();}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}}
+  async init(){
+    const path=join(this.store.root,'.clawdraw/sessions.json');let raw:string;
+    try{raw=await readFile(path,'utf8');}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return;throw e;}
+    let data;try{data=validateRegistry(JSON.parse(raw),new Set((await this.store.list()).map(d=>d.id)));}
+    catch(e){const quarantine=join(this.store.root,'.clawdraw/quarantine',`sessions-${randomUUID()}.json`);await rename(path,quarantine);throw new DrawingError(`Invalid session registry quarantined at ${quarantine}`,500,{code:'INVALID_SESSION_REGISTRY',quarantine});}
+    this.sessions=data.sessions;this.attachments=data.attachments;this.events=data.events;
+    for(const s of this.sessions)if(['starting','running','awaiting_approval'].includes(s.status))s.status='interrupted';await this.persist();
+  }
   private persist(){const data=JSON.stringify({version:1,sessions:this.sessions,attachments:this.attachments,events:this.events});const next=this.writes.then(()=>atomicWrite(join(this.store.root,'.clawdraw/sessions.json'),data));this.writes=next.catch(()=>{});return next;}
   subscribe(fn:(e:SessionEvent)=>void){this.listeners.add(fn);return ()=>{this.listeners.delete(fn);};}
   list(){return structuredClone(this.sessions);} get(id:string){const s=this.sessions.find(s=>s.id===id);if(!s)throw new DrawingError('Session not found',404);return structuredClone(s);}
   attached(id?:string){return structuredClone(this.attachments.filter(a=>!id||a.sessionId===id));}
+  assertCanWrite(sessionId:string|undefined,drawingId:string){if(!sessionId||!this.sessions.some(s=>s.id===sessionId))return;const attachment=this.attachments.find(a=>a.sessionId===sessionId&&a.drawingId===drawingId);if(attachment?.access!=='write')throw new DrawingError('Session requires a write attachment for this drawing',403,{code:'DRAWING_ACCESS_DENIED',sessionId,drawingId,access:attachment?.access??'none'});}
   timeline(id?:string){return structuredClone(this.events.filter(e=>!id||e.sessionId===id));}
   private adapter(s:AgentSession){const a=this.adapters.find(a=>a.provider===s.provider);if(!a)throw new DrawingError('Provider unavailable',409);return a;}
   private require(s:AgentSession,key:keyof SessionCapabilities){if(!s.capabilities[key])throw new DrawingError(`Adapter capability unavailable: ${key}`,409);}
@@ -55,7 +64,7 @@ export class SessionManager {
   private async status(id:string,status:SessionStatus){const s=this.sessions.find(s=>s.id===id)!;s.status=status;await this.emit(id,'session_status',{status});}
   async start(input:{provider:Provider;title?:string;cwd?:string;workspaceMode?:'shared'|'worktree';providerSessionId?:string}){
     if(!['claude','codex'].includes(input.provider)||input.workspaceMode&&!['shared','worktree'].includes(input.workspaceMode))throw new DrawingError('Invalid session options');
-    const cwd=resolve(input.cwd??this.store.root);if(cwd!==this.store.root&&!cwd.startsWith(this.store.root+'/'))throw new DrawingError('Working directory must be inside workspace');
+    const cwd=resolve(this.store.root,input.cwd??'.'),rel=relative(this.store.root,cwd);if(isAbsolute(rel)||rel==='..'||rel.startsWith(`..${sep}`))throw new DrawingError('Working directory must be inside workspace');
     const a=this.adapters.find(a=>a.provider===input.provider);if(!a)throw new DrawingError('Provider unavailable',409);
     if(input.providerSessionId&&!a.capabilities.resume)throw new DrawingError('Adapter capability unavailable: resume',409);
     const c=input.providerSessionId?await a.connect(input.providerSessionId):await a.start({cwd});const now=new Date().toISOString();const s:AgentSession={id:randomUUID(),provider:a.provider,providerSessionId:c.providerSessionId,title:input.title?.trim()||`${a.provider} session`,cwd,workspaceMode:input.workspaceMode??'shared',status:'idle',capabilities:{...a.capabilities},createdAt:now,updatedAt:now,lastActivityAt:now};this.sessions.push(s);this.connections.set(s.id,c);await this.emit(s.id,'session_created');return this.get(s.id);
