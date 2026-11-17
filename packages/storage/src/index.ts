@@ -63,12 +63,12 @@ export class DrawingStore {
       return { record, scene };
     }
   }
-  create(title: string, scene: unknown = emptyScene()) { return this.exclusive(async () => {
+  create(title: string, scene: unknown = emptyScene(), attribution: Partial<MutationSource> & {clientMutationId?:string} = {}) { return this.exclusive(async () => {
     title = this.title(title); const id = randomUUID();
     const slug = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0,60) || 'drawing'}-${id.slice(0,8)}`;
     const now = new Date().toISOString();
     const record: DrawingRecord = { id, slug, title, revision: '', revisionSequence: 0, createdAt: now, updatedAt: now, canonicalPath: `drawings/${slug}.excalidraw` };
-    return this.commit(record, validateScene(scene), {source:'import',clientMutationId:randomUUID()});
+    return this.commit(record, validateScene(scene), {...attribution,source:attribution.source ?? 'import',clientMutationId:attribution.clientMutationId ?? randomUUID()});
   }); }
   private title(title: string) { if (typeof title !== 'string' || !title.trim() || title.length > 200) throw new DrawingError('Title must contain 1–200 characters'); return title.trim(); }
   async save(id: string, base: string, scene: unknown, attribution: Partial<MutationSource> & {clientMutationId?:string} = {}) { const r = await this.record(id); return this.exclusive(async () => {
