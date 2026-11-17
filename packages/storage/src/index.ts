@@ -96,7 +96,8 @@ export class DrawingStore {
       const since = diffScenes(base,current.scene), ours = diffScenes(base,proposed);
       const touched = new Set([...ours.added,...ours.updated,...ours.deleted]);
       const conflicts = [...since.added,...since.updated,...since.deleted].filter(id => touched.has(id));
-      const properties = since.properties.filter(k => ours.properties.includes(k));
+      const touchedProperties = new Set([...ours.properties,...mutation.operations.flatMap(op => op.type === 'set_drawing_properties' ? Object.keys(op.properties) : [])]);
+      const properties = since.properties.filter(k => touchedProperties.has(k));
       const replace = mutation.operations.some(op => op.type === 'replace_scene');
       if (replace || conflicts.length || properties.length || since.files.some(k => ours.files.includes(k))) await this.conflict(current,mutation.baseRevision,conflicts,properties);
     }
@@ -121,5 +122,5 @@ export class DrawingStore {
   async duplicate(id: string, title?: string) { const d = await this.get(id); return this.create(title ?? `${d.record.title} copy`, d.scene); }
   async delete(id: string) { const record = await this.record(id); return this.exclusive(async () => { const r = await this.record(id); const dir = join(this.root, '.clawdraw/trash', `${r.id}-${Date.now()}`); await mkdir(dir); await rename(this.sidecar(r), join(dir, `${r.slug}.clawdraw.json`)); await rename(this.path(r), join(dir, `${r.slug}.excalidraw`)); },record.id); }
   async history(id: string) { const r = await this.record(id); return (await readdir(join(this.root, '.clawdraw/history', r.id))).filter(n => n.endsWith('.excalidraw')).map(n => n.slice(0,-11)).sort((a,b) => parseInt(b)-parseInt(a)); }
-  async restore(id: string, base: string, revision: string) { const r = await this.record(id); if (!(await this.history(id)).includes(revision)) throw new DrawingError('Revision not found',404); const scene = JSON.parse(await this.safeRead(join(this.root,'.clawdraw/history',r.id,`${revision}.excalidraw`))); return this.save(id,base,scene); }
+  async restore(id: string, base: string, revision: string) { const r = await this.record(id); if (!(await this.history(id)).includes(revision)) throw new DrawingError('Revision not found',404); const scene = JSON.parse(await this.safeRead(join(this.root,'.clawdraw/history',r.id,`${revision}.excalidraw`))); return this.save(id,base,scene,{source:'filesystem'}); }
 }
