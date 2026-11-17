@@ -29,6 +29,8 @@ importers:
 
   apps/cli: {}
 
+  packages/adapters/codex: {}
+
   apps/web:
     dependencies:
       '@excalidraw/excalidraw':

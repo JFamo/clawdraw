@@ -147,5 +147,5 @@ export class SessionManager {
   async archive(id:string){this.get(id);this.sessions.find(s=>s.id===id)!.archived=true;await this.emit(id,'session_archived');}
   async close(id:string){await this.interrupt(id);while(this.runs.has(id))await new Promise(r=>setTimeout(r,5));const s=this.get(id),c=this.connections.get(id);if(c)await this.adapter(s).close(c);this.connections.delete(id);await this.status(id,'closed');}
   async forget(id:string){if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Close session before forgetting',409);this.get(id);this.sessions=this.sessions.filter(s=>s.id!==id);this.attachments=this.attachments.filter(a=>a.sessionId!==id);this.events=this.events.filter(e=>e.sessionId!==id);await this.persist();}
-  async shutdown(){this.queue=[];await Promise.all([...this.runs.keys()].map(id=>this.interrupt(id)));while(this.runs.size)await new Promise(r=>setTimeout(r,5));await this.writes;}
+  async shutdown(){this.queue=[];await Promise.allSettled([...this.runs.keys()].map(id=>this.interrupt(id)));while(this.runs.size)await new Promise(r=>setTimeout(r,5));const owned=[...this.connections];this.connections.clear();await Promise.allSettled(owned.map(([id,c])=>this.adapter(this.get(id)).close(c)));await this.writes;}
 }

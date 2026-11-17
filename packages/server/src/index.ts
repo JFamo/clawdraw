@@ -8,10 +8,11 @@ import { DrawingStore, atomicWrite } from '../../storage/src/index.ts';
 import { DrawingError, semanticScene } from '../../core/src/index.ts';
 import { SessionManager, FakeAdapter, type CodingAgentAdapter } from '../../sessions/src/index.ts';
 import { ClaudeAdapter } from '../../adapters/claude/src/index.ts';
+import { CodexAdapter } from '../../adapters/codex/src/index.ts';
 
 export async function startServer(root: string, port = 0, limits?: ConstructorParameters<typeof SessionManager>[2], adapters?:CodingAgentAdapter[]) {
   const store = new DrawingStore(root); await store.init();
-  const selected=adapters??(process.env.CLAWDRAW_ADAPTERS==='fake'?[new FakeAdapter('claude'),new FakeAdapter('codex')]:[new ClaudeAdapter()]);
+  const selected=adapters??(process.env.CLAWDRAW_ADAPTERS==='fake'?[new FakeAdapter('claude'),new FakeAdapter('codex')]:[new ClaudeAdapter(),new CodexAdapter()]);
   const sessions = new SessionManager(store,selected,limits); await sessions.init();
   const selections = new Map<string,string[]>();
   const token = randomBytes(32).toString('hex');
