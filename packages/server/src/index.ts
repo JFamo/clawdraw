@@ -44,6 +44,8 @@ export async function startServer(root: string, port = 0, limits?: ConstructorPa
           if(req.method==='DELETE'&&action==='drawings'){await sessions.detach(id,parts[4]!);return send(200,{ok:true});}
           if(req.method==='DELETE'&&!action){await sessions.forget(id);return send(200,{ok:true});}
           const b=await body(req);
+          if(action==='cleanup-worktree'&&req.method==='POST')return send(200,await sessions.cleanupWorktree(id));
+          if(action==='drawings'&&parts[4]&&req.method==='PATCH')return send(200,await sessions.setAutoSend(id,parts[4],b.autoSendAfterIdle));
           if(req.method==='PATCH')return send(200,await sessions.rename(id,b.title));
           if(action==='connect')return send(200,await sessions.connect(id));
           if(action==='messages')return send(202,await sessions.send(id,b.text));

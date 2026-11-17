@@ -4,12 +4,13 @@ import { join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { DrawingError } from '../../core/src/index.ts';
 import { atomicWrite, type DrawingStore } from '../../storage/src/index.ts';
 import { validateRegistry } from './validation.ts';
+import {Worktrees,containedDirectory} from './worktrees.ts';
 
 export type Provider = 'claude' | 'codex';
 export type SessionStatus = 'starting'|'idle'|'running'|'awaiting_approval'|'interrupted'|'failed'|'closed'|'unavailable';
 export interface SessionCapabilities { resume:boolean; fork:boolean; streaming:boolean; steerWhileRunning:boolean; interrupt:boolean; approvals:boolean; structuredEvents:boolean; mcp:boolean }
-export interface Attachment { sessionId:string; drawingId:string; role:'primary'|'reference'|'scratch'; access:'read'|'write'; lastSentRevision:string|null; attachedAt:string }
-export interface AgentSession { id:string; provider:Provider; providerSessionId:string|null; title:string; cwd:string; workspaceMode:'shared'|'worktree'; status:SessionStatus; capabilities:SessionCapabilities; createdAt:string; updatedAt:string; lastActivityAt:string; archived?:boolean }
+export interface Attachment { sessionId:string; drawingId:string; role:'primary'|'reference'|'scratch'; access:'read'|'write'; lastSentRevision:string|null; attachedAt:string; autoSendAfterIdle?:boolean }
+export interface AgentSession { id:string; provider:Provider; providerSessionId:string|null; title:string; cwd:string; workspaceMode:'shared'|'worktree'; status:SessionStatus; capabilities:SessionCapabilities; createdAt:string; updatedAt:string; lastActivityAt:string; archived?:boolean; managedWorktree?:{path:string;branch:string} }
 export interface SessionEvent { eventId:string; timestamp:string; type:string; sessionId:string; provider:Provider; providerSessionId:string|null; turnId?:string; text?:string; status?:SessionStatus; approvalId?:string; [key:string]:unknown }
 export interface AdapterEvent { type:string; text?:string; approvalId?:string; providerSessionId?:string; [key:string]:unknown }
 export interface SessionConnection { providerSessionId:string|null }
@@ -50,8 +51,10 @@ export class SessionManager {
   private listeners=new Set<(e:SessionEvent)=>void>(); private writes=Promise.resolve();
   private runs=new Map<string,{controller:AbortController;turnId:string}>(); private queue:{id:string;text:string}[]=[];
   private connections=new Map<string,SessionConnection>(); private pending=new Map<string,Set<string>>();
+  private autoPending=new Map<string,Set<string>>();private autoTimers=new Map<string,NodeJS.Timeout>();private autoSessions=new Set<string>();private stopAuto?:()=>void;private stopped=false;
   constructor(readonly store:DrawingStore, readonly adapters:CodingAgentAdapter[]=[new FakeAdapter('claude'),new FakeAdapter('codex')],readonly limits:{global:number;perProvider:Partial<Record<Provider,number>>}={global:4,perProvider:{claude:2,codex:2}}) {if(!Number.isInteger(limits.global)||limits.global<1||Object.values(limits.perProvider).some(n=>!Number.isInteger(n)||n!<1))throw new DrawingError('Concurrency limits must be positive integers');}
   async init(){
+    this.stopped=false;this.stopAuto?.();this.stopAuto=this.store.subscribe(event=>{for(const a of this.attachments){if(!a.autoSendAfterIdle||a.drawingId!==event.drawingId||event.sourceSessionId===a.sessionId||event.sourceSessionId&&this.autoSessions.has(event.sourceSessionId))continue;const pending=this.autoPending.get(a.sessionId)??new Set<string>();pending.add(a.drawingId);this.autoPending.set(a.sessionId,pending);this.scheduleAuto(a.sessionId);}});
     const path=join(this.store.root,'.clawdraw/sessions.json');let raw:string;
     try{raw=await readFile(path,'utf8');}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return;throw e;}
     let data;try{data=validateRegistry(JSON.parse(raw),new Set((await this.store.list()).map(d=>d.id)));}
@@ -59,6 +62,8 @@ export class SessionManager {
     this.sessions=data.sessions;this.attachments=data.attachments;this.events=data.events;
     for(const s of this.sessions)if(['starting','running','awaiting_approval'].includes(s.status))s.status='interrupted';await this.persist();
   }
+  private scheduleAuto(id:string){if(this.stopped)return;clearTimeout(this.autoTimers.get(id));this.autoTimers.set(id,setTimeout(()=>{this.autoTimers.delete(id);void this.flushAuto(id).catch(()=>{});},500));}
+  private async flushAuto(id:string){const pending=this.autoPending.get(id);if(!pending?.size)return;const s=this.get(id);if(this.runs.has(id)||this.queue.some(q=>q.id===id)||s.status!=='idle'){if(s.status!=='closed')this.scheduleAuto(id);return;}this.autoPending.delete(id);const changed=[...pending].filter(d=>this.attachments.some(a=>a.sessionId===id&&a.drawingId===d&&a.autoSendAfterIdle));if(changed.length){this.autoSessions.add(id);try{await this.send(id,'Review updated drawing context.');}catch(e){this.autoSessions.delete(id);throw e;}}}
   private persist(){const data=JSON.stringify({version:1,sessions:this.sessions,attachments:this.attachments,events:this.events});const next=this.writes.then(()=>atomicWrite(join(this.store.root,'.clawdraw/sessions.json'),data));this.writes=next.catch(()=>{});return next;}
   subscribe(fn:(e:SessionEvent)=>void){this.listeners.add(fn);return ()=>{this.listeners.delete(fn);};}
   async providers():Promise<ProviderAvailability[]>{return Promise.all((['claude','codex'] as const).map(async provider=>{
@@ -86,12 +91,13 @@ export class SessionManager {
   async start(input:{provider:Provider;title?:string;cwd?:string;workspaceMode?:'shared'|'worktree';providerSessionId?:string}){
     if(!['claude','codex'].includes(input.provider)||input.workspaceMode&&!['shared','worktree'].includes(input.workspaceMode))throw new DrawingError('Invalid session options');
     const cwd=resolve(this.store.root,input.cwd??'.'),rel=relative(this.store.root,cwd);if(isAbsolute(rel)||rel==='..'||rel.startsWith(`..${sep}`))throw new DrawingError('Working directory must be inside workspace');
+    await containedDirectory(this.store.root,cwd);
     const a=this.adapters.find(a=>a.provider===input.provider);if(!a)throw new DrawingError('Provider unavailable',409);
     if(input.providerSessionId&&!a.capabilities.resume)throw new DrawingError('Adapter capability unavailable: resume',409);
     if(input.providerSessionId&&this.sessions.some(s=>s.provider===input.provider&&s.providerSessionId===input.providerSessionId))throw new DrawingError('Provider session already registered',409);
     const availability=await a.detect();if(!availability.available)throw new DrawingError(availability.reason??'Provider unavailable',409);
-    const id=randomUUID(),context={sessionId:id,cwd,workspaceRoot:this.store.root};
-    const c=input.providerSessionId?await a.connect(input.providerSessionId,context):await a.start(context);const now=new Date().toISOString();const s:AgentSession={id,provider:a.provider,providerSessionId:c.providerSessionId,title:input.title?.trim()||`${a.provider} session`,cwd,workspaceMode:input.workspaceMode??'shared',status:'idle',capabilities:{...a.capabilities},createdAt:now,updatedAt:now,lastActivityAt:now};this.sessions.push(s);this.connections.set(s.id,c);await this.emit(s.id,'session_created');return this.get(s.id);
+    const id=randomUUID(),managedWorktree=input.workspaceMode==='worktree'?await new Worktrees(this.store.root).create(id,cwd):undefined,context={sessionId:id,cwd:managedWorktree?.path??cwd,workspaceRoot:this.store.root};
+    const now=new Date().toISOString();const s:AgentSession={id,provider:a.provider,providerSessionId:null,title:input.title?.trim()||`${a.provider} session`,cwd:context.cwd,workspaceMode:input.workspaceMode??'shared',managedWorktree,status:'starting',capabilities:{...a.capabilities},createdAt:now,updatedAt:now,lastActivityAt:now};this.sessions.push(s);await this.persist();try{const c=input.providerSessionId?await a.connect(input.providerSessionId,context):await a.start(context);s.providerSessionId=c.providerSessionId;s.status='idle';this.connections.set(s.id,c);await this.emit(s.id,'session_created');return this.get(s.id);}catch(e){await this.status(id,'failed');throw e;}
   }
   async connect(id:string){const s=this.get(id);this.require(s,'resume');if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Session is busy',409);const previous=this.connections.get(id);this.connections.delete(id);if(previous)await this.adapter(s).close(previous);this.connections.set(id,await this.connection(s));await this.status(id,'idle');return this.get(id);}
   async rename(id:string,title:string){this.get(id);if(typeof title!=='string'||!title.trim()||title.length>200)throw new DrawingError('Invalid title');this.sessions.find(s=>s.id===id)!.title=title.trim();await this.emit(id,'session_renamed');return this.get(id);}
@@ -110,6 +116,7 @@ export class SessionManager {
         const changes=attachment.lastSentRevision&&attachment.lastSentRevision!==d.record.revision?await this.store.changes(d.record.id,attachment.lastSentRevision):null;
         drawings.push({attachment:{...attachment},drawing:d,changes});
       }
+      if(this.autoSessions.has(q.id))q.text=`Drawing revisions updated:\n${drawings.map(d=>`${d.drawing.record.title} (${d.drawing.record.id}): ${d.drawing.record.revision}`).join('\n')}\nReview these attached revisions. Automatic review responses do not trigger further automatic turns.`;
       await this.emit(q.id,'turn_started',{turnId:run.turnId,text:q.text,drawings});
       let sent=false;
       for await(const event of a.send(c,{text:q.text,signal:run.controller.signal,drawings})){
@@ -131,13 +138,14 @@ export class SessionManager {
       this.pending.delete(q.id);this.runs.delete(q.id);
       await this.status(q.id,run.controller.signal.aborted?'interrupted':'idle');
     }catch(e){await this.emit(q.id,'session_error',{turnId:run.turnId,text:(e as Error).message});this.pending.delete(q.id);this.runs.delete(q.id);await this.status(q.id,run.controller.signal.aborted?'interrupted':'failed');}
-    finally{if(this.runs.get(q.id)===run){this.pending.delete(q.id);this.runs.delete(q.id);}this.pump();}
+    finally{this.autoSessions.delete(q.id);if(this.runs.get(q.id)===run){this.pending.delete(q.id);this.runs.delete(q.id);}this.pump();this.scheduleAuto(q.id);}
   }
   async interrupt(id:string){const s=this.get(id);this.require(s,'interrupt');this.queue=this.queue.filter(q=>q.id!==id);const run=this.runs.get(id);run?.controller.abort();const c=this.connections.get(id);if(c)await this.adapter(s).interrupt(c);if(!run)await this.status(id,'interrupted');}
   async approve(id:string,approvalId:string,approved:boolean){const s=this.get(id);this.require(s,'approvals');if(!this.pending.get(id)?.has(approvalId))throw new DrawingError('Approval not found',404);await this.adapter(s).respondToApproval(this.connections.get(id)!,{approvalId,approved});}
   async steer(id:string,text:string){const s=this.get(id);this.require(s,'steerWhileRunning');if(!this.runs.has(id))throw new DrawingError('Session is not running',409);await this.adapter(s).steer!(this.connections.get(id)!,text);await this.emit(id,'message_steered',{text});}
   async fork(id:string){
     const s=this.get(id);this.require(s,'fork');if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Session is busy',409);
+    if(s.managedWorktree)throw new DrawingError('Fork in a managed worktree is unavailable; start a separate worktree session',409);
     const c=this.connections.get(id)??await this.connection(s),nextId=randomUUID();
     this.connections.set(id,c);
     const connection=await this.adapter(s).fork!(c,this.context({...s,id:nextId}));
@@ -147,6 +155,8 @@ export class SessionManager {
   }
   async archive(id:string){this.get(id);this.sessions.find(s=>s.id===id)!.archived=true;await this.emit(id,'session_archived');}
   async close(id:string){await this.interrupt(id);while(this.runs.has(id))await new Promise(r=>setTimeout(r,5));const s=this.get(id),c=this.connections.get(id);if(c)await this.adapter(s).close(c);this.connections.delete(id);await this.status(id,'closed');}
-  async forget(id:string){if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Close session before forgetting',409);this.get(id);this.sessions=this.sessions.filter(s=>s.id!==id);this.attachments=this.attachments.filter(a=>a.sessionId!==id);this.events=this.events.filter(e=>e.sessionId!==id);await this.persist();}
-  async shutdown(){this.queue=[];await Promise.allSettled([...this.runs.keys()].map(id=>this.interrupt(id)));while(this.runs.size)await new Promise(r=>setTimeout(r,5));const owned=[...this.connections];this.connections.clear();await Promise.allSettled(owned.map(([id,c])=>this.adapter(this.get(id)).close(c)));await this.writes;}
+  async cleanupWorktree(id:string){const s=this.get(id);if(s.status!=='closed')throw new DrawingError('Close session before worktree cleanup',409);if(!s.managedWorktree)return this.get(id);await new Worktrees(this.store.root).cleanup(id,s.managedWorktree.path,s.managedWorktree.branch);const record=this.sessions.find(s=>s.id===id)!;delete record.managedWorktree;await this.emit(id,'worktree_cleaned');return this.get(id);}
+  async setAutoSend(id:string,drawingId:string,enabled:boolean){this.get(id);if(typeof enabled!=='boolean')throw new DrawingError('autoSendAfterIdle must be boolean');const a=this.attachments.find(a=>a.sessionId===id&&a.drawingId===drawingId);if(!a)throw new DrawingError('Attachment not found',404);a.autoSendAfterIdle=enabled;await this.emit(id,'attachment_updated',{drawingId});return structuredClone(a);}
+  async forget(id:string){if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Close session before forgetting',409);if(this.get(id).managedWorktree)throw new DrawingError('Clean managed worktree before forgetting',409);const c=this.connections.get(id);if(c)await this.adapter(this.get(id)).close(c);this.connections.delete(id);this.sessions=this.sessions.filter(s=>s.id!==id);this.attachments=this.attachments.filter(a=>a.sessionId!==id);this.events=this.events.filter(e=>e.sessionId!==id);await this.persist();}
+  async shutdown(){this.stopped=true;this.stopAuto?.();for(const timer of this.autoTimers.values())clearTimeout(timer);this.autoTimers.clear();this.autoPending.clear();this.queue=[];await Promise.allSettled([...this.runs.keys()].map(id=>this.interrupt(id)));while(this.runs.size)await new Promise(r=>setTimeout(r,5));const owned=[...this.connections];this.connections.clear();await Promise.allSettled(owned.map(([id,c])=>this.adapter(this.get(id)).close(c)));await this.writes;}
 }
