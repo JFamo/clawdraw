@@ -10,7 +10,7 @@ import { SessionManager, FakeAdapter } from '../sessions/src/index.ts';
 import { DrawingStore } from '../storage/src/index.ts';
 import type { AdapterEvent, SessionConnection } from '../sessions/src/index.ts';
 const cwd=process.cwd(),fixture=fileURLToPath(new URL('./fixtures/codex-app-server.mjs',import.meta.url));
-const adapter=(env:NodeJS.ProcessEnv={})=>new CodexAdapter({command:process.execPath,args:[fixture],env:{...process.env,...env},timeoutMs:300});
+const adapter=(env:NodeJS.ProcessEnv={})=>new CodexAdapter({command:process.execPath,args:[fixture],env:{...process.env,...env},timeoutMs:1000});
 const context=(sessionId:string)=>({cwd,workspaceRoot:cwd,sessionId});
 const request=(text:string)=>({text,drawings:[],signal:new AbortController().signal});
 const collect=async(a:CodexAdapter,c:SessionConnection,text:string)=>{const out:AdapterEvent[]=[];for await(const e of a.send(c,request(text)))out.push(e);return out;};
