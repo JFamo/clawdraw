@@ -19,19 +19,25 @@ try {
     console.log(mcpConfiguration(args[1]!,process.execPath,['--import',fileURLToPath(import.meta.resolve('tsx')),fileURLToPath(import.meta.url),'mcp','--workspace',resolve(root)]));
   } else {
   const store = new DrawingStore(root); await store.init();
-  let existing: {origin:string;token:string} | undefined;
-  try { const candidate = JSON.parse(await readFile(join(root,'.clawdraw/daemon.json'),'utf8')); const parsed = new URL(candidate.origin); if (parsed.hostname === '127.0.0.1' && parsed.protocol === 'http:' && typeof candidate.token === 'string') { const response = await fetch(`${candidate.origin}/api/drawings`,{headers:{authorization:`Bearer ${candidate.token}`},signal:AbortSignal.timeout(1000)}); if (response.ok) existing = candidate; } } catch {}
-  async function remote<T>(path = '',method = 'GET',body?: unknown): Promise<T> {
-    const response = await fetch(`${existing!.origin}/api/drawings${path}`,{method,headers:{authorization:`Bearer ${existing!.token}`,'content-type':'application/json'},body:body === undefined ? undefined : JSON.stringify(body)});
+  type Connection = {origin:string;token:string};
+  async function discoverDaemon() {
+    try { const candidate = JSON.parse(await readFile(join(root,'.clawdraw/daemon.json'),'utf8')); const parsed = new URL(candidate.origin); if (parsed.hostname === '127.0.0.1' && parsed.protocol === 'http:' && typeof candidate.token === 'string') { const response = await fetch(`${candidate.origin}/api/drawings`,{headers:{authorization:`Bearer ${candidate.token}`},signal:AbortSignal.timeout(1000)}); if (response.ok) return candidate as Connection; } } catch {}
+    return undefined;
+  }
+  const existing = await discoverDaemon();
+  async function remote<T>(path = '',method = 'GET',body?: unknown, connection = existing): Promise<T> {
+    const response = await fetch(`${connection!.origin}/api/drawings${path}`,{method,headers:{authorization:`Bearer ${connection!.token}`,'content-type':'application/json'},body:body === undefined ? undefined : JSON.stringify(body)});
     const result = await response.json(); if (!response.ok) throw new DrawingError(result.error,response.status,result.conflict); return result;
   }
   if (command === 'mcp') {
-    const service: DrawingService = existing ? {
-      list:() => remote(''),get:id => remote(`/${encodeURIComponent(id)}`),
-      create:(title,scene,attribution) => remote('','POST',{title,scene,attribution}),
-      apply:mutation => remote(`/${encodeURIComponent((mutation as {drawingId:string}).drawingId)}/operations`,'POST',mutation),
-      changes:(id,from,to) => remote(`/${encodeURIComponent(id)}/changes?from=${encodeURIComponent(from)}${to ? `&to=${encodeURIComponent(to)}` : ''}`),
-    } : store;
+    // MCP processes outlive daemon launches and restarts; rediscover before each call.
+    const service: DrawingService = {
+      list:async () => { const daemon = await discoverDaemon(); return daemon ? remote('','GET',undefined,daemon) : store.list(); },
+      get:async id => { const daemon = await discoverDaemon(); return daemon ? remote(`/${encodeURIComponent(id)}`,'GET',undefined,daemon) : store.get(id); },
+      create:async (title,scene,attribution) => { const daemon = await discoverDaemon(); return daemon ? remote('','POST',{title,scene,attribution},daemon) : store.create(title,scene,attribution); },
+      apply:async mutation => { const daemon = await discoverDaemon(); return daemon ? remote(`/${encodeURIComponent((mutation as {drawingId:string}).drawingId)}/operations`,'POST',mutation,daemon) : store.apply(mutation); },
+      changes:async (id,from,to) => { const daemon = await discoverDaemon(); return daemon ? remote(`/${encodeURIComponent(id)}/changes?from=${encodeURIComponent(from)}${to ? `&to=${encodeURIComponent(to)}` : ''}`,'GET',undefined,daemon) : store.changes(id,from,to); },
+    };
     await runMcp(service);
   } else if (command === 'open') {
     const noBrowser = args.includes('--no-browser');
