@@ -25,7 +25,7 @@ export async function startServer(root: string, port = 0) {
         const parts = url.pathname.split('/').filter(Boolean); const id = parts[2]; const action = parts[3];
         if (parts[1] !== 'drawings') throw new DrawingError('Not found',404);
         if (!id && req.method === 'GET') return send(200,await store.list());
-        if (!id && req.method === 'POST') { const b = await body(req); return send(201,await store.create(b.title,b.scene)); }
+        if (!id && req.method === 'POST') { const b = await body(req); return send(201,await store.create(b.title,b.scene,b.attribution)); }
         if (!id) throw new DrawingError('Not found',404);
         if (req.method === 'GET' && action === 'history') return send(200,await store.history(id));
         if (req.method === 'GET' && action === 'changes') { const from = url.searchParams.get('from'); if (!from) throw new DrawingError('from revision required'); return send(200,await store.changes(id,from,url.searchParams.get('to') ?? undefined)); }
