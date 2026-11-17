@@ -84,7 +84,7 @@ export async function startServer(root: string, port = 0, limits?: ConstructorPa
   const shutdown = () => { unsubscribe(); unsubscribeSessions(); void sessions.shutdown(); for (const socket of sockets.clients) socket.terminate(); sockets.close(); };
   // Node's HTTP close waits for upgraded sockets; terminate them before closing.
   const close = server.close.bind(server);
-  server.close = ((callback?: (error?: Error) => void) => { shutdown(); return close(callback); }) as typeof server.close;
+  server.close = ((callback?: (error?: Error) => void) => { void sessions.shutdown().then(()=>{shutdown();close(callback);},error=>{shutdown();close(()=>callback?.(error));});return server; }) as typeof server.close;
   await new Promise<void>((resolve,reject) => { server.once('error',reject); server.listen(port,'127.0.0.1',resolve); });
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('No server address');
   origin = `http://127.0.0.1:${address.port}`;

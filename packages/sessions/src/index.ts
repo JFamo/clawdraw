@@ -20,11 +20,14 @@ const capabilities:SessionCapabilities = {resume:true,fork:true,streaming:true,s
 export class FakeAdapter implements CodingAgentAdapter {
   readonly capabilities = capabilities;
   private approvals = new Map<string,(approved:boolean)=>void>();
+  private messages = new Map<string,SendMessageRequest>();
   constructor(readonly provider:Provider, private delay=30) {}
   async detect(){return {available:true};} async listExistingSessions(){return [];}
   async start(){return {providerSessionId:`fake-${this.provider}-${randomUUID()}`};}
   async connect(providerSessionId:string){return {providerSessionId};}
   async *send(connection:SessionConnection, request:SendMessageRequest):AsyncIterable<AdapterEvent> {
+    this.messages.set(connection.providerSessionId,request);
+    try {
     if(request.text.includes('[approve]')) {
       const approvalId=randomUUID(); let decide!:(approved:boolean)=>void;
       const result=new Promise<boolean>(r=>{decide=r;}); this.approvals.set(connection.providerSessionId,decide);
@@ -34,8 +37,9 @@ export class FakeAdapter implements CodingAgentAdapter {
       yield {type:'approval_resolved',approvalId};
     }
     for(let i=1;i<=3;i++) { await new Promise<void>(r=>{const t=setTimeout(done,this.delay); const abort=()=>{clearTimeout(t);done();};function done(){request.signal.removeEventListener('abort',abort);r();} request.signal.addEventListener('abort',abort,{once:true});}); if(request.signal.aborted)return; if(i===2&&request.text.includes('[fail]'))throw new Error('Simulated adapter failure');yield {type:'message',text:`${this.provider} ${i}/3: ${request.text}`}; }
+    } finally {this.messages.delete(connection.providerSessionId);}
   }
-  async steer(){} async interrupt(){} async respondToApproval(connection:SessionConnection,response:{approved:boolean}){this.approvals.get(connection.providerSessionId)?.(response.approved);}
+  async steer(connection:SessionConnection,text:string){const request=this.messages.get(connection.providerSessionId);if(!request)throw new DrawingError('Adapter has no active turn',409);request.text=text;} async interrupt(){} async respondToApproval(connection:SessionConnection,response:{approved:boolean}){this.approvals.get(connection.providerSessionId)?.(response.approved);}
   async fork(){return this.start();} async close(){}
 }
 export class SessionManager {
@@ -83,5 +87,5 @@ export class SessionManager {
   async archive(id:string){this.get(id);this.sessions.find(s=>s.id===id)!.archived=true;await this.emit(id,'session_archived');}
   async close(id:string){await this.interrupt(id);while(this.runs.has(id))await new Promise(r=>setTimeout(r,5));const s=this.get(id),c=this.connections.get(id);if(c)await this.adapter(s).close(c);this.connections.delete(id);await this.status(id,'closed');}
   async forget(id:string){if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Close session before forgetting',409);this.get(id);this.sessions=this.sessions.filter(s=>s.id!==id);this.attachments=this.attachments.filter(a=>a.sessionId!==id);this.events=this.events.filter(e=>e.sessionId!==id);await this.persist();}
-  async shutdown(){await Promise.all([...this.runs.keys()].map(id=>this.interrupt(id)));while(this.runs.size)await new Promise(r=>setTimeout(r,5));await this.writes;}
+  async shutdown(){this.queue=[];await Promise.all([...this.runs.keys()].map(id=>this.interrupt(id)));while(this.runs.size)await new Promise(r=>setTimeout(r,5));await this.writes;}
 }
