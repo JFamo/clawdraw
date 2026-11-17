@@ -6,8 +6,9 @@ import {join} from 'node:path';
 import {WebSocket} from 'ws';
 import {startServer} from './src/index.ts';
 import {McpServer} from '../mcp/src/index.ts';
+import {FakeAdapter} from '../sessions/src/index.ts';
 test('REST lifecycle, per-session websocket events and drawing MCP queries survive reconnect',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'clawdraw-session-http-'));let app=await startServer(root);
+  const root=await mkdtemp(join(tmpdir(),'clawdraw-session-http-'));let app=await startServer(root,0,undefined,[new FakeAdapter('claude'),new FakeAdapter('codex')]);
   const call=async(path:string,method='GET',body?:unknown)=>{const r=await fetch(`${app.origin}/api/${path}`,{method,headers:{authorization:`Bearer ${app.token}`,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});assert.ok(r.ok,await r.clone().text());return r.json();};
   const socket=new WebSocket(app.origin.replace('http:','ws:')+'/api/events',['clawdraw',app.token]);const events:any[]=[];socket.on('message',data=>events.push(JSON.parse(data.toString())));await new Promise<void>(r=>socket.once('open',r));
   try{
@@ -21,7 +22,7 @@ test('REST lifecycle, per-session websocket events and drawing MCP queries survi
     const deadline=Date.now()+5000;while(!events.some(e=>e.sessionId===b.id&&e.status==='idle')){assert.ok(Date.now()<deadline);await new Promise(r=>setTimeout(r,10));}
     assert.equal(app.sessions.get(a.id).status,'awaiting_approval');assert.ok(events.filter(e=>e.sessionId===b.id).every(e=>e.providerSessionId===b.providerSessionId));
     const approval=events.find(e=>e.sessionId===a.id&&e.type==='approval_requested');assert.ok(approval);await call(`sessions/${a.id}/approvals/${approval.approvalId}`,'POST',{approved:true});
-    await app.sessions.shutdown();socket.close();await new Promise<void>(r=>app.server.close(()=>r()));app=await startServer(root);
+    await app.sessions.shutdown();socket.close();await new Promise<void>(r=>app.server.close(()=>r()));app=await startServer(root,0,undefined,[new FakeAdapter('claude'),new FakeAdapter('codex')]);
     assert.equal((await call('sessions')).length,2);assert.equal((await call(`sessions/${a.id}/drawings`))[0].lastSentRevision,d.record.revision);await call(`sessions/${a.id}/connect`,'POST',{});
   }finally{socket.terminate();await app.sessions.shutdown();await new Promise<void>(r=>app.server.close(()=>r()));await rm(root,{recursive:true,force:true});}
 });

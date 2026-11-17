@@ -6,11 +6,13 @@ import { randomBytes } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { DrawingStore, atomicWrite } from '../../storage/src/index.ts';
 import { DrawingError, semanticScene } from '../../core/src/index.ts';
-import { SessionManager } from '../../sessions/src/index.ts';
+import { SessionManager, FakeAdapter, type CodingAgentAdapter } from '../../sessions/src/index.ts';
+import { ClaudeAdapter } from '../../adapters/claude/src/index.ts';
 
-export async function startServer(root: string, port = 0, limits?: ConstructorParameters<typeof SessionManager>[2]) {
+export async function startServer(root: string, port = 0, limits?: ConstructorParameters<typeof SessionManager>[2], adapters?:CodingAgentAdapter[]) {
   const store = new DrawingStore(root); await store.init();
-  const sessions = new SessionManager(store,undefined,limits); await sessions.init();
+  const selected=adapters??(process.env.CLAWDRAW_ADAPTERS==='fake'?[new FakeAdapter('claude'),new FakeAdapter('codex')]:[new ClaudeAdapter()]);
+  const sessions = new SessionManager(store,selected,limits); await sessions.init();
   const selections = new Map<string,string[]>();
   const token = randomBytes(32).toString('hex');
   const sockets = new WebSocketServer({noServer:true,handleProtocols:() => 'clawdraw',maxPayload:1024});
@@ -27,6 +29,10 @@ export async function startServer(root: string, port = 0, limits?: ConstructorPa
       if (url.pathname.startsWith('/api/')) {
         if (req.headers.authorization !== `Bearer ${token}`) throw new DrawingError('Invalid connection token',403);
         const parts = url.pathname.split('/').filter(Boolean); const id = parts[2]; const action = parts[3];
+        if(parts[1]==='providers'&&action==='sessions'&&req.method==='GET'){
+          if(id!=='claude'&&id!=='codex')throw new DrawingError('Invalid provider');
+          return send(200,await sessions.discover(id,url.searchParams.get('cwd')??undefined));
+        }
         if(parts[1]==='activity'&&req.method==='GET')return send(200,sessions.timeline());
         if(parts[1]==='sessions') {
           if(!id&&req.method==='GET')return send(200,sessions.list());

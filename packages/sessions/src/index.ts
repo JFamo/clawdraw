@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, rename } from 'node:fs/promises';
+import { readFile, rename, realpath } from 'node:fs/promises';
 import { join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { DrawingError } from '../../core/src/index.ts';
 import { atomicWrite, type DrawingStore } from '../../storage/src/index.ts';
@@ -47,7 +47,7 @@ export class SessionManager {
   private sessions:AgentSession[]=[]; private attachments:Attachment[]=[]; private events:SessionEvent[]=[];
   private listeners=new Set<(e:SessionEvent)=>void>(); private writes=Promise.resolve();
   private runs=new Map<string,{controller:AbortController;turnId:string}>(); private queue:{id:string;text:string}[]=[];
-  private connections=new Map<string,SessionConnection>(); private pending=new Map<string,string>();
+  private connections=new Map<string,SessionConnection>(); private pending=new Map<string,Set<string>>();
   constructor(readonly store:DrawingStore, readonly adapters:CodingAgentAdapter[]=[new FakeAdapter('claude'),new FakeAdapter('codex')],readonly limits:{global:number;perProvider:Partial<Record<Provider,number>>}={global:4,perProvider:{claude:2,codex:2}}) {if(!Number.isInteger(limits.global)||limits.global<1||Object.values(limits.perProvider).some(n=>!Number.isInteger(n)||n!<1))throw new DrawingError('Concurrency limits must be positive integers');}
   async init(){
     const path=join(this.store.root,'.clawdraw/sessions.json');let raw:string;
@@ -66,6 +66,12 @@ export class SessionManager {
   private adapter(s:AgentSession){const a=this.adapters.find(a=>a.provider===s.provider);if(!a)throw new DrawingError('Provider unavailable',409);return a;}
   private context(s:Pick<AgentSession,'id'|'cwd'>):ConnectionRequest{return {sessionId:s.id,cwd:s.cwd,workspaceRoot:this.store.root};}
   private async connection(s:AgentSession){return s.providerSessionId ? this.adapter(s).connect(s.providerSessionId,this.context(s)) : this.adapter(s).start(this.context(s));}
+  async discover(provider:Provider,cwd=this.store.root){
+    const [root,path]=await Promise.all([realpath(this.store.root),realpath(resolve(this.store.root,cwd))]),rel=relative(root,path);
+    if(isAbsolute(rel)||rel==='..'||rel.startsWith(`..${sep}`))throw new DrawingError('Working directory must be inside workspace');
+    const adapter=this.adapters.find(a=>a.provider===provider);if(!adapter)throw new DrawingError('Provider unavailable',409);
+    return adapter.listExistingSessions({cwd:path});
+  }
   private require(s:AgentSession,key:keyof SessionCapabilities){if(!s.capabilities[key])throw new DrawingError(`Adapter capability unavailable: ${key}`,409);}
   private async emit(id:string,type:string,details:Record<string,unknown>={}) {const s=this.sessions.find(s=>s.id===id)!;s.updatedAt=s.lastActivityAt=new Date().toISOString();const event:SessionEvent={eventId:randomUUID(),timestamp:s.updatedAt,type,sessionId:id,provider:s.provider,providerSessionId:s.providerSessionId,...details};this.events.push(event);await this.persist();for(const fn of this.listeners)try{fn(structuredClone(event));}catch{}return event;}
   private async status(id:string,status:SessionStatus){const s=this.sessions.find(s=>s.id===id)!;s.status=status;await this.emit(id,'session_status',{status});}
@@ -74,6 +80,7 @@ export class SessionManager {
     const cwd=resolve(this.store.root,input.cwd??'.'),rel=relative(this.store.root,cwd);if(isAbsolute(rel)||rel==='..'||rel.startsWith(`..${sep}`))throw new DrawingError('Working directory must be inside workspace');
     const a=this.adapters.find(a=>a.provider===input.provider);if(!a)throw new DrawingError('Provider unavailable',409);
     if(input.providerSessionId&&!a.capabilities.resume)throw new DrawingError('Adapter capability unavailable: resume',409);
+    if(input.providerSessionId&&this.sessions.some(s=>s.provider===input.provider&&s.providerSessionId===input.providerSessionId))throw new DrawingError('Provider session already registered',409);
     const availability=await a.detect();if(!availability.available)throw new DrawingError(availability.reason??'Provider unavailable',409);
     const id=randomUUID(),context={sessionId:id,cwd,workspaceRoot:this.store.root};
     const c=input.providerSessionId?await a.connect(input.providerSessionId,context):await a.start(context);const now=new Date().toISOString();const s:AgentSession={id,provider:a.provider,providerSessionId:c.providerSessionId,title:input.title?.trim()||`${a.provider} session`,cwd,workspaceMode:input.workspaceMode??'shared',status:'idle',capabilities:{...a.capabilities},createdAt:now,updatedAt:now,lastActivityAt:now};this.sessions.push(s);this.connections.set(s.id,c);await this.emit(s.id,'session_created');return this.get(s.id);
@@ -107,18 +114,19 @@ export class SessionManager {
         }
         if(run.controller.signal.aborted)break;
         if(!sent){for(const context of drawings){const attachment=this.attachments.find(a=>a.sessionId===q.id&&a.drawingId===context.drawing.record.id);if(attachment)attachment.lastSentRevision=context.drawing.record.revision;}sent=true;}
-        if(event.type==='approval_requested'){this.pending.set(q.id,event.approvalId!);await this.status(q.id,'awaiting_approval');}
-        if(event.type==='approval_resolved'){this.pending.delete(q.id);await this.status(q.id,'running');}
+        if(event.type==='approval_requested'){const approvals=this.pending.get(q.id)??new Set<string>();approvals.add(event.approvalId!);this.pending.set(q.id,approvals);await this.status(q.id,'awaiting_approval');}
+        if(event.type==='approval_resolved'){this.pending.get(q.id)?.delete(event.approvalId!);if(!this.pending.get(q.id)?.size){this.pending.delete(q.id);await this.status(q.id,'running');}}
         // Attribution belongs to the manager, never arbitrary provider payloads.
         const {providerSessionId:_,sessionId:__,provider:___,...details}=event;
         await this.emit(q.id,event.type,{...details,turnId:run.turnId});
       }
+      this.pending.delete(q.id);this.runs.delete(q.id);
       await this.status(q.id,run.controller.signal.aborted?'interrupted':'idle');
-    }catch(e){await this.emit(q.id,'session_error',{turnId:run.turnId,text:(e as Error).message});await this.status(q.id,run.controller.signal.aborted?'interrupted':'failed');}
-    finally{this.pending.delete(q.id);this.runs.delete(q.id);this.pump();}
+    }catch(e){await this.emit(q.id,'session_error',{turnId:run.turnId,text:(e as Error).message});this.pending.delete(q.id);this.runs.delete(q.id);await this.status(q.id,run.controller.signal.aborted?'interrupted':'failed');}
+    finally{if(this.runs.get(q.id)===run){this.pending.delete(q.id);this.runs.delete(q.id);}this.pump();}
   }
   async interrupt(id:string){const s=this.get(id);this.require(s,'interrupt');this.queue=this.queue.filter(q=>q.id!==id);const run=this.runs.get(id);run?.controller.abort();const c=this.connections.get(id);if(c)await this.adapter(s).interrupt(c);if(!run)await this.status(id,'interrupted');}
-  async approve(id:string,approvalId:string,approved:boolean){const s=this.get(id);this.require(s,'approvals');if(this.pending.get(id)!==approvalId)throw new DrawingError('Approval not found',404);this.pending.delete(id);await this.adapter(s).respondToApproval(this.connections.get(id)!,{approvalId,approved});}
+  async approve(id:string,approvalId:string,approved:boolean){const s=this.get(id);this.require(s,'approvals');if(!this.pending.get(id)?.has(approvalId))throw new DrawingError('Approval not found',404);await this.adapter(s).respondToApproval(this.connections.get(id)!,{approvalId,approved});}
   async steer(id:string,text:string){const s=this.get(id);this.require(s,'steerWhileRunning');if(!this.runs.has(id))throw new DrawingError('Session is not running',409);await this.adapter(s).steer!(this.connections.get(id)!,text);await this.emit(id,'message_steered',{text});}
   async fork(id:string){
     const s=this.get(id);this.require(s,'fork');if(this.runs.has(id)||this.queue.some(q=>q.id===id))throw new DrawingError('Session is busy',409);
