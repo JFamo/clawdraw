@@ -1,8 +1,8 @@
 # Clawdraw
 
-Use Node 24.5 and pnpm 11.25. Run `pnpm install --frozen-lockfile`, `pnpm build`,
-then `pnpm start open --workspace /path/to/project`. Keep the terminal running.
-`pnpm test` runs credential-free tests.
+Use Node 24.5 and run `./start.sh /path/to/project`. It installs, prompts for
+missing credentials, and launches the app. Keep the terminal running. `pnpm test`
+runs credential-free tests.
 
 Drawings autosave to portable `drawings/*.excalidraw`; `.clawdraw/` holds local
 history and session mappings. Export unsaved edits before reloading after conflicts.
