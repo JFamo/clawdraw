@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { runMcp, type DrawingService } from '../../../packages/mcp/src/index.ts';
 import { mcpConfiguration } from '../../../packages/mcp/src/config.ts';
+import { SessionManager } from '../../../packages/sessions/src/index.ts';
 
 const args = process.argv.slice(2); const rootAt = args.indexOf('--workspace');
 const root = rootAt >= 0 ? args.splice(rootAt,2)[1]! : process.cwd();
@@ -39,6 +40,7 @@ try {
       changes:async (id,from,to) => { const daemon = await discoverDaemon(); return daemon ? remote(`/${encodeURIComponent(id)}/changes?from=${encodeURIComponent(from)}${to ? `&to=${encodeURIComponent(to)}` : ''}`,'GET',undefined,daemon) : store.changes(id,from,to); },
     };
     await runMcp(service,process.stdin,process.stdout,{
+      assertCanWrite:async(sessionId,drawingId)=>{if(await discoverDaemon())return;const registry=new SessionManager(store);await registry.init();registry.assertCanWrite(sessionId,drawingId);},
       listAttached:async drawingId=>{const daemon=await discoverDaemon();if(daemon){const path=drawingId?`/api/drawings/${encodeURIComponent(drawingId)}/sessions`:'/api/sessions';const r=await fetch(daemon.origin+path,{headers:{authorization:`Bearer ${daemon.token}`}});if(!r.ok)throw new Error('Cannot query sessions');return r.json();}try{const data=JSON.parse(await readFile(join(root,'.clawdraw/sessions.json'),'utf8'));return data.attachments.filter((a:{drawingId:string})=>!drawingId||a.drawingId===drawingId).map((a:{sessionId:string})=>({...data.sessions.find((s:{id:string})=>s.id===a.sessionId),attachment:a}));}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return [];throw e;}},
       selection:async drawingId=>{const daemon=await discoverDaemon();if(!daemon)return [];const r=await fetch(`${daemon.origin}/api/drawings/${encodeURIComponent(drawingId)}/selection`,{headers:{authorization:`Bearer ${daemon.token}`}});if(!r.ok)throw new Error('Cannot query selection');return r.json();}
     });

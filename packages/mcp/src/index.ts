@@ -7,7 +7,7 @@ import type { MutationSource } from '../../protocol/src/index.ts';
 import { renderSvg } from './preview.ts';
 import protocolSchemas from '../../protocol/schemas.json';
 
-export interface SessionProvider { listAttached(drawingId?: string): Promise<unknown[]>; selection(drawingId: string): Promise<string[]> }
+export interface SessionProvider { listAttached(drawingId?: string): Promise<unknown[]>; selection(drawingId: string): Promise<string[]>; assertCanWrite?(sessionId:string|undefined,drawingId:string):Promise<void>|void }
 export const emptySessions: SessionProvider = {listAttached:async () => [],selection:async () => []};
 export type DrawingService = Pick<DrawingStore,'list'|'get'|'create'|'apply'|'changes'>;
 type Obj = Record<string, unknown>;
@@ -55,7 +55,7 @@ export class McpServer {
         case 'create_drawing': result = await this.drawings.create(a.title as string,undefined,{...this.source,clientMutationId:randomUUID()}); break;
         case 'apply_operations': {
           if (!Array.isArray(a.operations) || a.operations.some(op => !op || typeof op !== 'object' || op.type === 'replace_scene')) throw new DrawingError('Expected safe drawing operations; replace_scene is restricted to import/recovery');
-          result = await this.drawings.apply({...a,...this.source}); break;
+          const drawing=await this.drawings.get(id);await this.sessions.assertCanWrite?.(this.source.sourceSessionId,drawing.record.id);result = await this.drawings.apply({...a,...this.source}); break;
         }
         case 'export_drawing': { const d = await this.drawings.get(id); result = {drawingId:d.record.id,revision:d.record.revision,mimeType:a.format === 'svg' ? 'image/svg+xml' : 'application/json',data:a.format === 'svg' ? renderSvg(d.scene) : JSON.stringify(d.scene)}; break; }
         case 'wait_for_revision': {

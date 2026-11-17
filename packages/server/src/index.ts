@@ -60,7 +60,7 @@ export async function startServer(root: string, port = 0, limits?: ConstructorPa
         if (req.method === 'GET' && !action) { const drawing = await store.get(id); return send(200,url.searchParams.get('format') === 'semantic' ? {record:drawing.record,scene:semanticScene(drawing.scene)} : drawing); }
         if (req.method === 'DELETE') { await store.delete(id); return send(200,{ ok:true }); }
         const b = await body(req);
-        if (req.method === 'POST' && action === 'operations') { if (b.drawingId && b.drawingId !== id) throw new DrawingError('Drawing ID does not match route'); return send(200,await store.apply({...b,drawingId:id})); }
+        if (req.method === 'POST' && action === 'operations') { if (b.drawingId && b.drawingId !== id) throw new DrawingError('Drawing ID does not match route');const drawing=await store.get(id);sessions.assertCanWrite(b.sourceSessionId,drawing.record.id);return send(200,await store.apply({...b,drawingId:id})); }
         if (req.method === 'PATCH') return send(200,await store.rename(id,b.title));
         if (req.method === 'POST' && action === 'duplicate') return send(201,await store.duplicate(id,b.title));
         if (req.method === 'POST' && action === 'restore') return send(200,await store.restore(id,b.baseRevision,b.revision));
