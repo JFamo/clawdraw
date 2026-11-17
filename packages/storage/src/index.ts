@@ -59,6 +59,7 @@ export class DrawingStore {
     } catch (error) {
       if (error instanceof DrawingError && error.message.includes('symlink')) throw error;
       const scene = validateScene(JSON.parse(await this.safeRead(join(this.root, '.clawdraw/history', record.id, `${record.revision}.excalidraw`))));
+      if(!record.revision.endsWith(createHash('sha256').update(JSON.stringify(scene)).digest('hex')))throw new DrawingError('Recovery snapshot is corrupt; preserve files and restore from backup',500);
       try { await rename(this.path(record), join(this.root, '.clawdraw/quarantine', `${record.id}-${Date.now()}.excalidraw`)); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
       await atomicWrite(this.path(record), JSON.stringify(scene, null, 2));
       return { record, scene };
