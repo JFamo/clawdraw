@@ -1,5 +1,8 @@
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+if(process.env.FIXTURE_PROCESS_LOG)appendFileSync(process.env.FIXTURE_PROCESS_LOG,`${process.pid}\n`);
+if(process.env.FIXTURE_HOLD_OPEN){setInterval(()=>{},1000);process.on('SIGTERM',()=>{if(process.env.FIXTURE_HOLD_OPEN==='normal')process.exit(0);});}
 let initialized=false,ready=false,thread,turn,pending;
 const send=m=>process.stdout.write(JSON.stringify(m)+'\n');
 const notice=(method,params)=>send({method,params:{threadId:thread,...params}});
@@ -12,6 +15,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(!ready)process.exit(73);
  if(!m.method){if(pending!==m.id)process.exit(74);pending=undefined;complete(m.result.decision==='accept'?'completed':'interrupted');return;}
  const p=m.params??{};let result={};
+ if((m.method==='turn/start'||m.method==='turn/steer')&&p.input.some(item=>Object.keys(item).some(key=>!['type','text'].includes(key))))process.exit(80);
  if(m.method==='account/read')result={account:process.env.FIXTURE_NO_AUTH?null:{type:'chatgpt'}};
  if(m.method==='thread/start'||m.method==='thread/fork'){thread='thr_'+randomUUID();result={thread:{id:thread}};}
  if(m.method==='thread/resume'){thread=p.threadId;if(process.env.CLAWDRAW_PROVIDER_SESSION_ID!==thread||p.config['mcp_servers.clawdraw'].env.CLAWDRAW_PROVIDER_SESSION_ID!==thread)process.exit(75);result={thread:{id:thread}};}

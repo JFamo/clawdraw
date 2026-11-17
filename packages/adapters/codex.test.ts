@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { ChildProcess } from 'node:child_process';
 import { CodexAdapter } from './codex/src/index.ts';
 import { SessionManager, FakeAdapter } from '../sessions/src/index.ts';
 import { DrawingStore } from '../storage/src/index.ts';
@@ -14,6 +15,26 @@ const context=(sessionId:string)=>({cwd,workspaceRoot:cwd,sessionId});
 const request=(text:string)=>({text,drawings:[],signal:new AbortController().signal});
 const collect=async(a:CodexAdapter,c:SessionConnection,text:string)=>{const out:AdapterEvent[]=[];for await(const e of a.send(c,request(text)))out.push(e);return out;};
 test('Codex handshake, auth and paginated discovery perform no inference',async()=>{const a=adapter();assert.equal((await a.detect()).available,true);assert.equal((await adapter({FIXTURE_NO_AUTH:'1'}).detect()).available,false);assert.deepEqual(await a.listExistingSessions({cwd}),[{providerSessionId:'stored-1'},{providerSessionId:'stored-2'}]);assert.equal((await adapter({FIXTURE_TIMEOUT:'1'}).detect()).available,false);});
+test('Codex availability coalesces parallel probes and caches success and failure until TTL',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'clawdraw-probes-'));
+ try{for(const unavailable of [false,true]){const log=join(root,unavailable?'failure':'success'),a=new CodexAdapter({command:process.execPath,args:[fixture],env:{...process.env,FIXTURE_PROCESS_LOG:log,...(unavailable?{FIXTURE_NO_AUTH:'1'}:{})},availabilityTtlMs:100});
+ const results=await Promise.all(Array.from({length:12},()=>a.detect()));assert.ok(results.every(r=>r.available===!unavailable));
+ await a.detect();await a.detect();assert.equal((await readFile(log,'utf8')).trim().split('\n').length,1);
+ await new Promise(r=>setTimeout(r,110));await Promise.all([a.detect(),a.detect()]);assert.equal((await readFile(log,'utf8')).trim().split('\n').length,2);
+ }}finally{await rm(root,{recursive:true,force:true});}
+});
+test('Codex termination reaps children that exit after SIGTERM or require SIGKILL, including protocol failures',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'clawdraw-termination-'));
+ try{for(const mode of ['normal','ignore']){for(const failure of [false,true]){const log=join(root,`${mode}-${failure}`),a=adapter({FIXTURE_PROCESS_LOG:log,FIXTURE_HOLD_OPEN:mode}),c=await a.start(context('termination'));
+ const child=(c as SessionConnection&{rpc:{child:ChildProcess}}).rpc.child,kill=child.kill.bind(child),signals:(NodeJS.Signals|number|undefined)[]=[];
+ child.kill=signal=>{signals.push(signal);return kill(signal);};
+ if(failure){await assert.rejects(collect(a,c,'[malformed]'));await new Promise(r=>setTimeout(r,600));for(const pid of (await readFile(log,'utf8')).trim().split('\n').map(Number))assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});}
+ await Promise.all([a.close(c),a.close(c)]);
+ if(mode==='normal')await new Promise(r=>setTimeout(r,300));
+ assert.deepEqual(signals,mode==='normal'?['SIGTERM']:['SIGTERM','SIGKILL']);
+ for(const pid of (await readFile(log,'utf8')).trim().split('\n').map(Number))assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+ }}}finally{await rm(root,{recursive:true,force:true});}
+});
 test('isolated Codex sessions stream safe events, resume and fork',async()=>{const a=adapter(),one=await a.start(context('one')),two=await a.start(context('two'));try{const [x,y]=await Promise.all([collect(a,one,'hello'),collect(a,two,'hello')]);assert.match(JSON.stringify(x),/one: reply/);assert.doesNotMatch(JSON.stringify(x),/two: reply|HIDDEN|SECRET/);assert.match(JSON.stringify(y),/two: reply/);const fork=await a.fork(one,context('fork'));try{assert.notEqual(fork.providerSessionId,one.providerSessionId);assert.match(JSON.stringify(await collect(a,fork,'hello')),/fork: reply/);}finally{await a.close(fork);}const providerId=one.providerSessionId!;await a.close(one);const resumed=await adapter().connect(providerId,context('one'));try{assert.equal(resumed.providerSessionId,providerId);await collect(a,resumed,'resumed');}finally{await a.close(resumed);}}finally{await a.close(one);await a.close(two);}});
 test('Codex scopes command/file approvals, steering and interruption',async()=>{const a=adapter(),one=await a.start(context('one')),two=await a.start(context('two'));try{for(const kind of ['','[file]']){for await(const event of a.send(one,request('[approve]'+kind))){if(event.type==='approval_requested'){await assert.rejects(a.respondToApproval(two,{approvalId:event.approvalId!,approved:true}));await a.respondToApproval(one,{approvalId:event.approvalId!,approved:true});}}}let steered=false;for await(const event of a.send(one,request('[hold]'))){if(event.type==='message'&&!steered){steered=true;await a.steer(one,'new direction');}}assert.equal(steered,true);for await(const event of a.send(two,request('[hold]'))){if(event.type==='message')await a.interrupt(two);}}finally{await a.close(one);await a.close(two);}});
 test('Codex malformed streams, oversized lines and crashes isolate siblings',async()=>{const a=adapter(),sibling=await a.start(context('sibling'));try{for(const trigger of ['[malformed]','[oversized]','[crash]']){const broken=await a.start(context('broken'));try{await assert.rejects(collect(a,broken,trigger));assert.match(JSON.stringify(await collect(a,sibling,'still alive')),/sibling: reply/);}finally{await a.close(broken);}}}finally{await a.close(sibling);}});

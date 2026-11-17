@@ -10,7 +10,7 @@ deletion. Portable scenes live in `drawings/`; runtime data lives in `.clawdraw/
 Export unsaved work before reloading after a conflict. See [SPEC.md](SPEC.md).
 
 Managed Claude sessions require `ANTHROPIC_API_KEY` in the daemon environment
-and the optional pinned Claude Agent SDK. Authentication is API-key-only;
+and the optional pinned Claude Agent SDK. Authentication is API-key-only.
 Start with `pnpm start sessions start --provider
 claude`; discover with `pnpm start sessions discover claude`. Import existing
 sessions using `--provider-session-id <uuid>`. Resume, fork, interruption and
