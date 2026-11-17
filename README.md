@@ -7,18 +7,20 @@ credential-free tests.
 
 The browser provides drawing autosave, import/export, history and recoverable
 deletion. Portable scenes live in `drawings/`; runtime data lives in `.clawdraw/`.
-Export unsaved work before reloading after a conflict. CLI drawing commands and
-revision-aware writes are detailed in [SPEC.md](SPEC.md).
+Export unsaved work before reloading after a conflict. See [SPEC.md](SPEC.md).
 
 Managed Claude sessions require `ANTHROPIC_API_KEY` in the daemon environment
 and the optional pinned Claude Agent SDK. Authentication is API-key-only;
-Claude Code login is not used. Start with `pnpm start sessions start --provider
+Start with `pnpm start sessions start --provider
 claude`; discover with `pnpm start sessions discover claude`. Import existing
 sessions using `--provider-session-id <uuid>`. Resume, fork, interruption and
-permissions preserve session/drawing associations. Steering is unavailable.
+permissions preserve associations. Claude steering is unavailable.
 
-Set `CLAWDRAW_ADAPTERS=fake` before daemon startup for labeled deterministic
-simulators. Real Codex remains deferred. Provider availability appears in the UI.
+Codex requires an installed CLI authenticated with `codex login`. The daemon uses
+stable app-server with isolated processes, streaming, steering, interruption,
+command/file approvals, discovery, resume and fork. Detection checks account state
+without inference. Provider availability appears in the UI. Set
+`CLAWDRAW_ADAPTERS=fake` for labeled deterministic simulators.
 
 For external clients, `pnpm start adapter configure claude` (or `codex`) prints
 MCP configuration; add the same `--workspace` option. Configuration files are

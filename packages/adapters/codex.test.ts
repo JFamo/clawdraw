@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CodexAdapter } from './codex/src/index.ts';
+import { SessionManager, FakeAdapter } from '../sessions/src/index.ts';
+import { DrawingStore } from '../storage/src/index.ts';
+import type { AdapterEvent, SessionConnection } from '../sessions/src/index.ts';
+const cwd=process.cwd(),fixture=fileURLToPath(new URL('./fixtures/codex-app-server.mjs',import.meta.url));
+const adapter=(env:NodeJS.ProcessEnv={})=>new CodexAdapter({command:process.execPath,args:[fixture],env:{...process.env,...env},timeoutMs:300});
+const context=(sessionId:string)=>({cwd,workspaceRoot:cwd,sessionId});
+const request=(text:string)=>({text,drawings:[],signal:new AbortController().signal});
+const collect=async(a:CodexAdapter,c:SessionConnection,text:string)=>{const out:AdapterEvent[]=[];for await(const e of a.send(c,request(text)))out.push(e);return out;};
+test('Codex handshake, auth and paginated discovery perform no inference',async()=>{const a=adapter();assert.equal((await a.detect()).available,true);assert.equal((await adapter({FIXTURE_NO_AUTH:'1'}).detect()).available,false);assert.deepEqual(await a.listExistingSessions({cwd}),[{providerSessionId:'stored-1'},{providerSessionId:'stored-2'}]);assert.equal((await adapter({FIXTURE_TIMEOUT:'1'}).detect()).available,false);});
+test('isolated Codex sessions stream safe events, resume and fork',async()=>{const a=adapter(),one=await a.start(context('one')),two=await a.start(context('two'));try{const [x,y]=await Promise.all([collect(a,one,'hello'),collect(a,two,'hello')]);assert.match(JSON.stringify(x),/one: reply/);assert.doesNotMatch(JSON.stringify(x),/two: reply|HIDDEN|SECRET/);assert.match(JSON.stringify(y),/two: reply/);const fork=await a.fork(one,context('fork'));try{assert.notEqual(fork.providerSessionId,one.providerSessionId);assert.match(JSON.stringify(await collect(a,fork,'hello')),/fork: reply/);}finally{await a.close(fork);}const providerId=one.providerSessionId!;await a.close(one);const resumed=await adapter().connect(providerId,context('one'));try{assert.equal(resumed.providerSessionId,providerId);await collect(a,resumed,'resumed');}finally{await a.close(resumed);}}finally{await a.close(one);await a.close(two);}});
+test('Codex scopes command/file approvals, steering and interruption',async()=>{const a=adapter(),one=await a.start(context('one')),two=await a.start(context('two'));try{for(const kind of ['','[file]']){for await(const event of a.send(one,request('[approve]'+kind))){if(event.type==='approval_requested'){await assert.rejects(a.respondToApproval(two,{approvalId:event.approvalId!,approved:true}));await a.respondToApproval(one,{approvalId:event.approvalId!,approved:true});}}}let steered=false;for await(const event of a.send(one,request('[hold]'))){if(event.type==='message'&&!steered){steered=true;await a.steer(one,'new direction');}}assert.equal(steered,true);for await(const event of a.send(two,request('[hold]'))){if(event.type==='message')await a.interrupt(two);}}finally{await a.close(one);await a.close(two);}});
+test('Codex malformed streams, oversized lines and crashes isolate siblings',async()=>{const a=adapter(),sibling=await a.start(context('sibling'));try{for(const trigger of ['[malformed]','[oversized]','[crash]']){const broken=await a.start(context('broken'));try{await assert.rejects(collect(a,broken,trigger));assert.match(JSON.stringify(await collect(a,sibling,'still alive')),/sibling: reply/);}finally{await a.close(broken);}}}finally{await a.close(sibling);}});
+test('manager persists Codex mappings, revision context and mixed-provider sessions across restart',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'clawdraw-codex-')),store=new DrawingStore(root);await store.init();
+ const a=adapter();let closes=0;const originalClose=a.close.bind(a);a.close=async c=>{closes++;await originalClose(c);};
+ const manager=new SessionManager(store,[a,new FakeAdapter('claude',1)]);await manager.init();
+ const until=async(fn:()=>boolean)=>{const end=Date.now()+3000;while(!fn()){if(Date.now()>end)throw new Error('Timed out');await new Promise(r=>setTimeout(r,5));}};
+ try{const one=await manager.start({provider:'codex'}),two=await manager.start({provider:'codex'}),claude=await manager.start({provider:'claude'}),drawing=await store.create('Shared');
+ await manager.attach(one.id,drawing.record.id);await manager.attach(two.id,drawing.record.id,{access:'read'});
+ await Promise.all([manager.send(one.id,'hello'),manager.send(two.id,'hello'),manager.send(claude.id,'hello')]);
+ await until(()=>[one,two,claude].every(s=>manager.timeline(s.id).some(e=>e.type==='message')&&manager.get(s.id).status==='idle'));
+ assert.equal(manager.attached(one.id)[0].lastSentRevision,drawing.record.revision);
+ await manager.shutdown();assert.equal(closes,2);await manager.shutdown();assert.equal(closes,2);
+ const next=new SessionManager(store,[adapter(),new FakeAdapter('claude')]);await next.init();try{assert.equal(next.get(one.id).providerSessionId,one.providerSessionId);await next.connect(one.id);await next.send(one.id,'resumed');await until(()=>next.timeline(one.id).some(e=>e.type==='message'&&e.text===one.id+': reply')&&next.get(one.id).status==='idle');assert.equal(next.attached(one.id)[0].drawingId,drawing.record.id);}finally{await next.shutdown();}
+ }finally{await manager.shutdown();await rm(root,{recursive:true,force:true});}
+});

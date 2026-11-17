@@ -1,0 +1,34 @@
+import { createInterface } from 'node:readline';
+import { randomUUID } from 'node:crypto';
+let initialized=false,ready=false,thread,turn,pending;
+const send=m=>process.stdout.write(JSON.stringify(m)+'\n');
+const notice=(method,params)=>send({method,params:{threadId:thread,...params}});
+const complete=status=>notice('turn/completed',{turn:{id:turn,status}});
+createInterface({input:process.stdin}).on('line',line=>{
+ const m=JSON.parse(line);
+ if(m.jsonrpc)process.exit(70);
+ if(m.method==='initialize'){if(initialized)process.exit(71);initialized=true;if(process.env.FIXTURE_TIMEOUT)return;send({id:m.id,result:{userAgent:'fixture'}});return;}
+ if(m.method==='initialized'){if(!initialized)process.exit(72);ready=true;return;}
+ if(!ready)process.exit(73);
+ if(!m.method){if(pending!==m.id)process.exit(74);pending=undefined;complete(m.result.decision==='accept'?'completed':'interrupted');return;}
+ const p=m.params??{};let result={};
+ if(m.method==='account/read')result={account:process.env.FIXTURE_NO_AUTH?null:{type:'chatgpt'}};
+ if(m.method==='thread/start'||m.method==='thread/fork'){thread='thr_'+randomUUID();result={thread:{id:thread}};}
+ if(m.method==='thread/resume'){thread=p.threadId;if(process.env.CLAWDRAW_PROVIDER_SESSION_ID!==thread||p.config['mcp_servers.clawdraw'].env.CLAWDRAW_PROVIDER_SESSION_ID!==thread)process.exit(75);result={thread:{id:thread}};}
+ if(m.method==='thread/list')result=p.cursor?{data:[{id:'stored-2'}],nextCursor:null}:{data:[{id:'stored-1'}],nextCursor:'page2'};
+ if(m.method==='turn/start'){
+  turn='turn_'+randomUUID();result={turn:{id:turn}};send({id:m.id,result});notice('turn/started',{turn:{id:turn}});
+  const text=p.input[0].text;
+  if(text.includes('[crash]'))process.exit(76);
+  if(text.includes('[malformed]')){process.stdout.write('{bad\n');return;}
+  if(text.includes('[oversized]')){process.stdout.write('x'.repeat(1048577));return;}
+  notice('item/reasoning/textDelta',{turnId:turn,delta:'HIDDEN SECRET'});
+  notice('item/started',{turnId:turn,item:{type:'commandExecution',command:'SECRET COMMAND'}});
+  notice('item/agentMessage/delta',{turnId:turn,delta:process.env.CLAWDRAW_SESSION_ID+': reply'});
+  if(text.includes('[approve]')){pending=999;send({id:pending,method:text.includes('[file]')?'item/fileChange/requestApproval':'item/commandExecution/requestApproval',params:{threadId:thread,turnId:turn,command:'SECRET COMMAND'}});}
+  else if(!text.includes('[hold]'))complete('completed');return;
+ }
+ if(m.method==='turn/steer'){if(p.expectedTurnId!==turn)process.exit(77);notice('item/agentMessage/delta',{turnId:turn,delta:'steered'});complete('completed');}
+ if(m.method==='turn/interrupt'){if(p.turnId!==turn)process.exit(78);complete('interrupted');}
+ send({id:m.id,result});
+});
