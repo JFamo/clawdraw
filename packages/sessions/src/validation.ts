@@ -10,7 +10,7 @@ export function validateRegistry(value:unknown, drawingIds:Set<string>):{session
   if(!object(value)||value.version!==1||!Array.isArray(value.sessions)||!Array.isArray(value.attachments)||!Array.isArray(value.events))return fail();
   const ids=new Set<string>(),providers=new Set<string>();
   for(const s of value.sessions){
-    if(s?.managedWorktree!==undefined&&(!object(s.managedWorktree)||!string(s.managedWorktree.path)||s.managedWorktree.path!==s.cwd||s.managedWorktree.branch!==`clawdraw/${s.id}`||s.workspaceMode!=='worktree'))return fail();
+    if(s?.managedWorktree!==undefined&&(!object(s.managedWorktree)||!string(s.managedWorktree.ownership)||!string(s.managedWorktree.path)||s.managedWorktree.path!==s.cwd||s.managedWorktree.branch!==`clawdraw/${s.id}`||s.workspaceMode!=='worktree'))return fail();
     if(!object(s)||!['id','title','cwd'].every(k=>string(s[k]))||!providerId(s.providerSessionId)||!['claude','codex'].includes(s.provider)||!statuses.includes(s.status)||!['shared','worktree'].includes(s.workspaceMode)||!['createdAt','updatedAt','lastActivityAt'].every(k=>date(s[k]))||!object(s.capabilities)||!['resume','fork','streaming','steerWhileRunning','interrupt','approvals','structuredEvents','mcp'].every(k=>typeof s.capabilities[k]==='boolean')||(s.archived!==undefined&&typeof s.archived!=='boolean')||ids.has(s.id)||s.providerSessionId!==null&&providers.has(`${s.provider}:${s.providerSessionId}`))return fail();
     ids.add(s.id);if(s.providerSessionId!==null)providers.add(`${s.provider}:${s.providerSessionId}`);
   }

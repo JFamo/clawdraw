@@ -10,14 +10,15 @@ events and broadcast authenticated WebSockets. Dirty browsers retain edits.
 Claude uses the optional SDK with explicit API-key authentication and isolated
 queries. Provider IDs and drawing associations persist independently.
 
-Codex uses [stable app-server](https://developers.openai.com/codex/app-server)
-newline RPC and initialize/initialized. Bootstrap processes create threads; each
-managed session owns an attributed child that resumes its thread. Stable thread
-config injects `mcp_servers.clawdraw` with explicit environment attribution. Forks
-resume in separate children. Both adapters send revisions, semantic summaries,
-diffs and preview URIs. Command/file approvals support single-action accept/decline;
-logs omit arguments. Hidden reasoning and command output are discarded.
+Codex uses stable app-server newline RPC. Each session owns an attributed child.
+Thread configuration injects Clawdraw MCP. Forks use separate children. Both adapters
+send revisions, summaries, diffs and previews. Approvals support single-action
+accept/decline; logs omit arguments, hidden reasoning and command output.
 
-Bounded RPC lines, requests and event queues, startup/shutdown timeouts, and owned
+Bounded RPC lines, requests and event queues, timeouts, and owned
 child cleanup isolate failures. Availability distinguishes real/fake providers.
-Worktree provisioning remains deferred. Contracts: [SPEC.md](SPEC.md).
+Worktrees use argv-only Git under validated `.clawdraw/worktrees/` paths, unique
+branches, persisted cwd, and explicit non-forced cleanup retaining branches.
+Opt-in attachment notifications debounce changes, wait for idle, name exact
+revisions, suppress self-echo, and bound automatic review propagation per wave.
+Contracts: [SPEC.md](SPEC.md).
