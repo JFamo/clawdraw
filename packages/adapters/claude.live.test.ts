@@ -8,7 +8,7 @@ import {SessionManager} from '../sessions/src/index.ts';
 import {DrawingStore} from '../storage/src/index.ts';
 
 test('opt-in Claude live start, MCP, resume and fork smoke',{
-  skip:process.env.CLAWDRAW_LIVE_CLAUDE!=='1'||!process.env.ANTHROPIC_API_KEY,
+  skip:process.env.CLAWDRAW_LIVE_CLAUDE!=='1',
   timeout:180_000,
 },async()=>{
   const root=await mkdtemp(join(tmpdir(),'clawdraw-claude-live-')),store=new DrawingStore(root);await store.init();

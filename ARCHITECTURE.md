@@ -7,8 +7,10 @@ Snapshots precede canonical writes. Corruption is quarantined; deletion uses tra
 Stale operations rebase only disjoint changes. Accepted writes append attributed
 events and broadcast authenticated WebSockets. Dirty browsers retain edits.
 
-Claude uses the optional SDK with explicit API-key authentication and isolated
-queries. Provider IDs and drawing associations persist independently.
+Claude uses the optional SDK with verified Claude.ai subscription OAuth and
+isolated queries. Codex app-server must report a ChatGPT account. Both adapters
+strip API-key variables and recheck authentication at runtime; Clawdraw stores no
+provider credentials. Provider IDs and drawing associations persist independently.
 
 Codex uses stable app-server newline RPC. Each session owns an attributed child.
 Thread configuration injects Clawdraw MCP. Forks use separate children. Both adapters

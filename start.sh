@@ -34,54 +34,61 @@ if [[ ! -f apps/web/dist/index.html ]] || \
   "${PNPM[@]}" build
 fi
 
-umask 077
-touch "$ENV_FILE"
-chmod 600 "$ENV_FILE"
+api_credentials=(ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BEARER_TOKEN OPENAI_API_KEY CODEX_API_KEY)
+ignored_api_credentials=false
+for name in "${api_credentials[@]}"; do
+  if [[ -n "${!name:-}" ]]; then
+    unset "$name"
+    ignored_api_credentials=true
+  fi
+done
+if [[ "$ignored_api_credentials" == true ]]; then
+  printf 'Ignoring API credentials from the environment; Clawdraw is OAuth-only.\n'
+fi
+if [[ -f "$ENV_FILE" ]] && grep -Eq '^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BEARER_TOKEN|OPENAI_API_KEY|CODEX_API_KEY)=' "$ENV_FILE"; then
+  printf 'Ignoring legacy API credentials in %s; Clawdraw never reads or writes provider keys.\n' "$ENV_FILE"
+fi
 
-load_key() {
-  local name="$1" value
-  [[ -n "${!name:-}" ]] && return
-  value="$(awk -v key="$name" 'index($0,key "=")==1 {sub(/^[^=]*=/, ""); value=$0} END {print value}' "$ENV_FILE")"
-  [[ -z "$value" ]] || export "$name=$value"
-}
-
-save_key() {
-  local name="$1" value="$2"
-  printf '%s=%s\n' "$name" "$value" >> "$ENV_FILE"
-  export "$name=$value"
-}
-
-prompt_key() {
-  local name="$1" label="$2" value
-  [[ -n "${!name:-}" ]] && return
-  read -r -s -p "$label (leave blank to skip): " value
-  printf '\n'
-  [[ -z "$value" ]] || save_key "$name" "$value"
-}
-
-load_key ANTHROPIC_API_KEY
-load_key OPENAI_API_KEY
-prompt_key ANTHROPIC_API_KEY 'Anthropic API key for Claude'
+claude_ready=false
+if command -v claude >/dev/null 2>&1; then
+  claude_status="$(claude auth status --json 2>/dev/null || true)"
+  if node -e 'try{const s=JSON.parse(process.argv[1]);process.exit(s.loggedIn===true&&s.authMethod==="oauth"&&s.apiProvider==="firstParty"&&typeof s.subscriptionType==="string"&&s.subscriptionType.length?0:1)}catch{process.exit(1)}' "$claude_status"; then
+    claude_ready=true
+  else
+    printf 'Claude requires subscription OAuth; opening the Claude.ai sign-in flow...\n'
+    claude auth login --claudeai || true
+    claude_status="$(claude auth status --json 2>/dev/null || true)"
+    if node -e 'try{const s=JSON.parse(process.argv[1]);process.exit(s.loggedIn===true&&s.authMethod==="oauth"&&s.apiProvider==="firstParty"&&typeof s.subscriptionType==="string"&&s.subscriptionType.length?0:1)}catch{process.exit(1)}' "$claude_status"; then
+      claude_ready=true
+    else
+      printf 'Claude remains unavailable. Console/API authentication is not accepted.\n'
+    fi
+  fi
+else
+  printf 'Claude CLI is not installed; Claude sessions will be unavailable.\n'
+fi
 
 codex_ready=false
 if command -v codex >/dev/null 2>&1; then
-  if codex login status >/dev/null 2>&1; then
+  codex_status="$(codex login status 2>&1 || true)"
+  if [[ "$codex_status" == *'Logged in using ChatGPT'* ]]; then
     codex_ready=true
   else
-    prompt_key OPENAI_API_KEY 'OpenAI API key for Codex'
-    if [[ -n "${OPENAI_API_KEY:-}" ]]; then
-      printf '%s' "$OPENAI_API_KEY" | codex login --with-api-key >/dev/null
+    printf 'Codex requires ChatGPT OAuth; opening the sign-in flow...\n'
+    codex login || true
+    codex_status="$(codex login status 2>&1 || true)"
+    if [[ "$codex_status" == *'Logged in using ChatGPT'* ]]; then
       codex_ready=true
     else
-      printf 'Codex is installed but not signed in. Run `codex login` to enable it.\n'
+      printf 'Codex remains unavailable. API-key authentication is not accepted.\n'
     fi
   fi
 else
   printf 'Codex CLI is not installed; Codex sessions will be unavailable.\n'
 fi
 
-if [[ -z "${ANTHROPIC_API_KEY:-}" && "$codex_ready" != true ]]; then
-  die 'No provider is configured. Add an Anthropic key or install and sign in to Codex.'
+if [[ "$claude_ready" != true && "$codex_ready" != true ]]; then
+  die 'No OAuth provider is ready. Sign in with `claude auth login --claudeai` or `codex login`.'
 fi
 
 printf 'Launching Clawdraw for %s...\n' "$WORKSPACE"

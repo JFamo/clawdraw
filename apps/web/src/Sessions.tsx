@@ -1,7 +1,7 @@
 import React,{useEffect,useState} from 'react';
 import type {AgentSession,Attachment,SessionEvent,ProviderAvailability} from '../../../packages/sessions/src/index.ts';
 import type {DrawingRecord} from '../../../packages/core/src/index.ts';
-export const providerLabel=(p:ProviderAvailability)=>`${p.provider==='claude'?'Claude':'Codex'} · ${p.implementation==='fake'?'fake':p.implementation==='real'?'real':'unavailable'}${!p.available&&p.implementation!=='unavailable'?' · unavailable':''}`;
+export const providerLabel=(p:ProviderAvailability)=>`${p.provider==='claude'?'Claude':'Codex'} · ${p.implementation==='fake'?'fake':`OAuth only · ${p.implementation==='real'?'real':'unavailable'}`}${!p.available&&p.implementation!=='unavailable'?' · unavailable':''}`;
 export const canStartProvider=(providers:ProviderAvailability[],provider:string)=>providers.some(p=>p.provider===provider&&p.available);
 export const worktreeCleaned=(session:AgentSession)=>session.workspaceMode==='worktree'&&session.status==='closed'&&!session.managedWorktree;
 export const sessionActions=(session:AgentSession)=>worktreeCleaned(session)?['archive']:['connect','interrupt','fork','archive','close',...(session.managedWorktree&&session.status==='closed'?['cleanup-worktree']:[])];

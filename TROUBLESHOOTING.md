@@ -1,7 +1,8 @@
 # Troubleshooting
 
-Provider unavailable: check `ANTHROPIC_API_KEY` for Claude or run `codex login`.
-Restart the daemon after changing its environment. Fake mode is explicit:
+Provider unavailable: run `claude auth login --claudeai` or `codex login`.
+Clawdraw accepts subscription/account OAuth only; API and Console billing are
+rejected. Restart after signing in. Fake mode is explicit:
 `CLAWDRAW_ADAPTERS=fake pnpm start open`.
 
 Restart: keep `.clawdraw/sessions.json`; reconnect the session to resume its provider

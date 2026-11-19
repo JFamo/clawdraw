@@ -1,7 +1,7 @@
 # Clawdraw Project Specification
 
-Status: Implemented baseline; credentialed provider smoke tests remain opt-in
-Last updated: 2026-11-17
+Status: Implemented baseline; OAuth provider smoke tests remain opt-in
+Last updated: 2026-11-18
 
 ## 1. Summary
 
@@ -427,7 +427,8 @@ Unsupported operations must return a capability error rather than pretending to 
 
 Use `@anthropic-ai/claude-agent-sdk` with:
 
-- Explicit API-key authentication supported for third-party applications.
+- Claude.ai subscription OAuth only; Console/API-key and cloud-provider authentication are rejected.
+- Credentials remain in Claude Code's vendor-owned login store; Clawdraw never reads or stores tokens.
 - One SDK query/client lifecycle per active Clawdraw session.
 - Captured session IDs for resume and fork.
 - MCP configuration pointing to Clawdraw.
@@ -439,6 +440,7 @@ Use `@anthropic-ai/claude-agent-sdk` with:
 
 Use Codex app-server with:
 
+- ChatGPT account OAuth only; `account/read` must reject API-key accounts before any thread operation.
 - One initialized app-server connection capable of managing multiple Codex threads, unless isolation testing requires separate processes.
 - `thread/start`, `thread/resume`, and `thread/fork` for lifecycle control.
 - `turn/start` for messages and `turn/steer` where appropriate.
@@ -557,6 +559,7 @@ clawdraw mcp
 - Allow filesystem access only inside configured workspace roots.
 - Do not expose arbitrary path arguments through MCP tools.
 - Keep provider credentials out of repository files and logs.
+- Require vendor-owned subscription/account OAuth; reject API-key authentication at launcher, availability, and connection boundaries.
 - Do not persist approval tokens.
 - Redact secrets from command and tool event displays where possible.
 - Treat rendered embeds and external URLs as untrusted.

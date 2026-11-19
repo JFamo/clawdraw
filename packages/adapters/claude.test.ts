@@ -4,20 +4,23 @@ import {randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm,mkdir,symlink,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {ClaudeAdapter,type ClaudeSdk,type ClaudeOptions} from './claude/src/index.ts';
+import {ClaudeAdapter,type ClaudeSdk,type ClaudeOptions,type ClaudeAccountInfo} from './claude/src/index.ts';
 import {SessionManager} from '../sessions/src/index.ts';
 import {DrawingStore} from '../storage/src/index.ts';
 import {startServer} from '../server/src/index.ts';
 
 const until=async(predicate:()=>boolean)=>{const end=Date.now()+5000;while(!predicate()){assert.ok(Date.now()<end,'Timed out waiting for session');await new Promise(r=>setTimeout(r,5));}};
+const oauthStatus=async()=>({loggedIn:true,authMethod:'oauth',apiProvider:'firstParty',subscriptionType:'max'});
 class Fixture implements ClaudeSdk {
   sessions=new Set<string>();calls:{prompt:string;options:ClaudeOptions}[]=[];forks:string[]=[];closed=0;
+  account:ClaudeAccountInfo={apiProvider:'firstParty',subscriptionType:'max',apiKeySource:'none'};
+  apiKeySource='none';
   query(call:{prompt:string;options:ClaudeOptions}){
     this.calls.push(call);const self=this,{options,prompt}=call;
     const stream=(async function*(){
       const id=options.resume??options.sessionId!;
       if(options.resume&&!self.sessions.has(id))throw new Error('Unknown transcript');
-      self.sessions.add(id);yield {type:'system',subtype:'init',session_id:id};
+      self.sessions.add(id);yield {type:'system',subtype:'init',session_id:id,apiKeySource:self.apiKeySource};
       if(prompt.includes('[parallel]'))await Promise.all(['first','second'].map(toolUseID=>options.canUseTool('Write',{file_path:toolUseID},{signal:options.abortController.signal,toolUseID})));
       if(prompt.includes('[approval]')){
         const decision=await options.canUseTool('Bash',{command:'curl --header "Authorization: Bearer arbitrary-unregistered-secret" https://example.test',token:'SECRET_DO_NOT_LOG'},{signal:options.abortController.signal,toolUseID:'tool-1'});
@@ -31,7 +34,7 @@ class Fixture implements ClaudeSdk {
       yield {type:'assistant',message:{content:[{type:'text',text:`response:${prompt.split('\n')[0]}`},{type:'thinking',thinking:'PRIVATE_REASONING'}]}};
       yield {type:'result',subtype:'success',is_error:false};
     })();
-    return Object.assign(stream,{interrupt:async()=>{options.abortController.abort();},close:()=>{self.closed++;options.abortController.abort();}});
+    return Object.assign(stream,{interrupt:async()=>{options.abortController.abort();},close:()=>{self.closed++;options.abortController.abort();},accountInfo:async()=>self.account});
   }
   async listSessions(){return [...this.sessions].map(sessionId=>({sessionId}));}
   async getSessionInfo(id:string){return this.sessions.has(id)?{sessionId:id}:undefined;}
@@ -39,14 +42,19 @@ class Fixture implements ClaudeSdk {
 }
 async function setup(){
   const root=await mkdtemp(join(tmpdir(),'clawdraw-claude-')),store=new DrawingStore(root);await store.init();const sdk=new Fixture();
-  const adapter=()=>new ClaudeAdapter({load:async()=>sdk,env:{ANTHROPIC_API_KEY:'fixture-key'},mcpCommand:'node',mcpArgs:['clawdraw','mcp']});
+  const adapter=()=>new ClaudeAdapter({load:async()=>sdk,auth:oauthStatus,env:{ANTHROPIC_API_KEY:'fixture-key'},mcpCommand:'node',mcpArgs:['clawdraw','mcp']});
   const manager=new SessionManager(store,[adapter()]);await manager.init();
   return {root,store,sdk,adapter,manager,cleanup:async()=>{await manager.shutdown();await rm(root,{recursive:true,force:true});}};
 }
-test('Claude lazy availability detects missing credentials and SDK independently',async()=>{
+test('Claude availability requires subscription OAuth and the SDK independently',async()=>{
   let loads=0;const load=async()=>{loads++;throw new Error('not installed');};
-  assert.equal((await new ClaudeAdapter({load,env:{}}).detect()).available,false);assert.equal(loads,0);
-  assert.equal((await new ClaudeAdapter({load,env:{ANTHROPIC_API_KEY:'fixture'}}).detect()).available,false);assert.equal(loads,1);
+  assert.equal((await new ClaudeAdapter({load,auth:async()=>({loggedIn:false,authMethod:'none',apiProvider:'firstParty'})}).detect()).available,false);assert.equal(loads,0);
+  assert.equal((await new ClaudeAdapter({load,auth:async()=>({loggedIn:true,authMethod:'api_key',apiProvider:'firstParty',subscriptionType:'api'})}).detect()).available,false);assert.equal(loads,0);
+  assert.equal((await new ClaudeAdapter({load,auth:oauthStatus}).detect()).available,false);assert.equal(loads,1);
+});
+test('Claude rejects an API credential reported by the provider',async()=>{
+  const f=await setup();try{f.sdk.account.apiKeySource='ANTHROPIC_API_KEY';const session=await f.manager.start({provider:'claude'});await f.manager.send(session.id,'must not run');await until(()=>f.manager.get(session.id).status==='failed');assert.match(JSON.stringify(f.manager.timeline(session.id)),/non-subscription authentication/);}
+  finally{await f.cleanup();}
 });
 test('Claude concurrent turns stream once, persist initialization before messages and resume after restart',async()=>{
   const f=await setup();try{
@@ -64,7 +72,7 @@ test('Claude concurrent turns stream once, persist initialization before message
     for(const s of [a,b]){const timeline=f.manager.timeline(s.id),messages=timeline.filter(e=>e.type==='message');assert.equal(messages.length,1);assert.equal(messages[0].text,`response:${s===a?'alpha':'beta'}`);assert.equal(messages[0].providerSessionId,f.manager.get(s.id).providerSessionId);assert.ok(timeline.findIndex(e=>e.type==='provider_session')<timeline.findIndex(e=>e.type==='message'));}
     assert.ok(!JSON.stringify(registry).includes('PRIVATE_REASONING'));
     const first=f.sdk.calls[0];assert.equal(first.options.settingSources.length,0);assert.equal(first.options.strictMcpConfig,true);assert.equal(first.options.permissionMode,'default');
-    for(const call of f.sdk.calls){const env=call.options.mcpServers.clawdraw.env;assert.equal(env.CLAWDRAW_PROVIDER_SESSION_ID,call.options.sessionId);assert.equal(env.CLAWDRAW_PROVIDER,'claude');assert.ok([a.id,b.id].includes(env.CLAWDRAW_SESSION_ID));assert.deepEqual(call.options.mcpServers.clawdraw.args.slice(-2),['--workspace',await realpath(f.root)]);}
+    for(const call of f.sdk.calls){const env=call.options.mcpServers.clawdraw.env;assert.equal(call.options.env.ANTHROPIC_API_KEY,undefined);assert.equal(env.CLAWDRAW_PROVIDER_SESSION_ID,call.options.sessionId);assert.equal(env.CLAWDRAW_PROVIDER,'claude');assert.ok([a.id,b.id].includes(env.CLAWDRAW_SESSION_ID));assert.deepEqual(call.options.mcpServers.clawdraw.args.slice(-2),['--workspace',await realpath(f.root)]);}
     const context=f.sdk.calls.find(c=>c.prompt.startsWith('alpha'))!.prompt;assert.ok(context.includes(drawing.record.revision));assert.ok(context.includes('preview.svg'));
     await f.manager.shutdown();const next=new SessionManager(f.store,[f.adapter()]);await next.init();
     await next.connect(a.id);await next.send(a.id,'resumed');await until(()=>next.timeline(a.id).some(e=>e.text==='response:resumed')&&next.get(a.id).status==='idle');
