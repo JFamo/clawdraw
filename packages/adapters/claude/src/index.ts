@@ -48,8 +48,8 @@ const readClaudeAuth=async(env:NodeJS.ProcessEnv):Promise<ClaudeAuthStatus>=>{
   const {stdout}=await run('claude',['auth','status','--json'],{env:oauthEnv(env),maxBuffer:1024*1024});
   return object(JSON.parse(stdout)) as ClaudeAuthStatus;
 };
-const isSubscriptionAuth=(status:ClaudeAuthStatus)=>status.loggedIn===true&&status.authMethod==='oauth'&&status.apiProvider==='firstParty'&&typeof status.subscriptionType==='string'&&status.subscriptionType.trim().length>0;
-const isSubscriptionAccount=(account:ClaudeAccountInfo)=>account.apiProvider==='firstParty'&&typeof account.subscriptionType==='string'&&account.subscriptionType.trim().length>0&&(!account.apiKeySource||['none','oauth'].includes(account.apiKeySource));
+const isSubscriptionAuth=(status:ClaudeAuthStatus)=>status.loggedIn===true&&status.authMethod==='oauth'&&status.apiProvider==='firstParty';
+const isSubscriptionAccount=(account:ClaudeAccountInfo)=>account.apiProvider==='firstParty'&&(!account.apiKeySource||['none','oauth'].includes(account.apiKeySource));
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class ClaudeAdapter implements CodingAgentAdapter {

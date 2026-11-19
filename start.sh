@@ -52,13 +52,13 @@ fi
 claude_ready=false
 if command -v claude >/dev/null 2>&1; then
   claude_status="$(claude auth status --json 2>/dev/null || true)"
-  if node -e 'try{const s=JSON.parse(process.argv[1]);process.exit(s.loggedIn===true&&s.authMethod==="oauth"&&s.apiProvider==="firstParty"&&typeof s.subscriptionType==="string"&&s.subscriptionType.length?0:1)}catch{process.exit(1)}' "$claude_status"; then
+  if node -e 'try{const s=JSON.parse(process.argv[1]);process.exit(s.loggedIn===true&&s.authMethod==="oauth"&&s.apiProvider==="firstParty"?0:1)}catch{process.exit(1)}' "$claude_status"; then
     claude_ready=true
   else
     printf 'Claude requires subscription OAuth; opening the Claude.ai sign-in flow...\n'
     claude auth login --claudeai || true
     claude_status="$(claude auth status --json 2>/dev/null || true)"
-    if node -e 'try{const s=JSON.parse(process.argv[1]);process.exit(s.loggedIn===true&&s.authMethod==="oauth"&&s.apiProvider==="firstParty"&&typeof s.subscriptionType==="string"&&s.subscriptionType.length?0:1)}catch{process.exit(1)}' "$claude_status"; then
+    if node -e 'try{const s=JSON.parse(process.argv[1]);process.exit(s.loggedIn===true&&s.authMethod==="oauth"&&s.apiProvider==="firstParty"?0:1)}catch{process.exit(1)}' "$claude_status"; then
       claude_ready=true
     else
       printf 'Claude remains unavailable. Console/API authentication is not accepted.\n'
@@ -69,14 +69,25 @@ else
 fi
 
 codex_ready=false
-if command -v codex >/dev/null 2>&1; then
-  codex_status="$(codex login status 2>&1 || true)"
+CODEX_BIN="$(command -v codex 2>/dev/null || true)"
+if [[ -z "$CODEX_BIN" ]]; then
+  for candidate in \
+    '/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex' \
+    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex' \
+    "$HOME/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex" \
+    "$HOME/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"; do
+    if [[ -x "$candidate" ]]; then CODEX_BIN="$candidate"; break; fi
+  done
+fi
+if [[ -n "$CODEX_BIN" ]]; then
+  export PATH="$(dirname -- "$CODEX_BIN"):$PATH"
+  codex_status="$("$CODEX_BIN" login status 2>&1 || true)"
   if [[ "$codex_status" == *'Logged in using ChatGPT'* ]]; then
     codex_ready=true
   else
     printf 'Codex requires ChatGPT OAuth; opening the sign-in flow...\n'
-    codex login || true
-    codex_status="$(codex login status 2>&1 || true)"
+    "$CODEX_BIN" login || true
+    codex_status="$("$CODEX_BIN" login status 2>&1 || true)"
     if [[ "$codex_status" == *'Logged in using ChatGPT'* ]]; then
       codex_ready=true
     else

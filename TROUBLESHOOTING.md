@@ -4,6 +4,8 @@ Provider unavailable: run `claude auth login --claudeai` or `codex login`.
 Clawdraw accepts subscription/account OAuth only; API and Console billing are
 rejected. Restart after signing in. Fake mode is explicit:
 `CLAWDRAW_ADAPTERS=fake pnpm start open`.
+On macOS, `start.sh` can use the CLI bundled with Codex/ChatGPT Desktop even when
+`codex` is not on the Terminal `PATH`.
 
 Restart: keep `.clawdraw/sessions.json`; reconnect the session to resume its provider
 conversation. Interrupted/failed sessions are independent of other sessions.

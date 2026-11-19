@@ -10,10 +10,11 @@ import {DrawingStore} from '../storage/src/index.ts';
 import {startServer} from '../server/src/index.ts';
 
 const until=async(predicate:()=>boolean)=>{const end=Date.now()+5000;while(!predicate()){assert.ok(Date.now()<end,'Timed out waiting for session');await new Promise(r=>setTimeout(r,5));}};
-const oauthStatus=async()=>({loggedIn:true,authMethod:'oauth',apiProvider:'firstParty',subscriptionType:'max'});
+// Current Claude Code may omit subscriptionType from a valid OAuth status.
+const oauthStatus=async()=>({loggedIn:true,authMethod:'oauth',apiProvider:'firstParty'});
 class Fixture implements ClaudeSdk {
   sessions=new Set<string>();calls:{prompt:string;options:ClaudeOptions}[]=[];forks:string[]=[];closed=0;
-  account:ClaudeAccountInfo={apiProvider:'firstParty',subscriptionType:'max',apiKeySource:'none'};
+  account:ClaudeAccountInfo={apiProvider:'firstParty',apiKeySource:'none'};
   apiKeySource='none';
   query(call:{prompt:string;options:ClaudeOptions}){
     this.calls.push(call);const self=this,{options,prompt}=call;
