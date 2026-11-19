@@ -15,6 +15,11 @@ const context=(sessionId:string)=>({cwd,workspaceRoot:cwd,sessionId});
 const request=(text:string)=>({text,drawings:[],signal:new AbortController().signal});
 const collect=async(a:CodexAdapter,c:SessionConnection,text:string)=>{const out:AdapterEvent[]=[];for await(const e of a.send(c,request(text)))out.push(e);return out;};
 test('Codex handshake, OAuth and paginated discovery perform no inference',async()=>{const a=adapter();assert.equal((await a.detect()).available,true);assert.equal((await adapter({FIXTURE_NO_AUTH:'1'}).detect()).available,false);assert.equal((await adapter({FIXTURE_API_AUTH:'1'}).detect()).available,false);assert.equal((await adapter({FIXTURE_REJECT_API_ENV:'1',OPENAI_API_KEY:'must-be-stripped'}).detect()).available,true);await assert.rejects(adapter({FIXTURE_API_AUTH:'1'}).start(context('api-rejected')),/ChatGPT OAuth/);assert.deepEqual(await a.listExistingSessions({cwd}),[{providerSessionId:'stored-1'},{providerSessionId:'stored-2'}]);assert.equal((await adapter({FIXTURE_TIMEOUT:'1'}).detect()).available,false);});
+test('new Codex threads retain their creating RPC and report rejected methods',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'clawdraw-codex-start-')),log=join(root,'processes'),a=adapter({FIXTURE_PROCESS_LOG:log,FIXTURE_REQUIRE_START_CONFIG:'lifecycle'});
+ try{const c=await a.start(context('lifecycle'));try{assert.equal((await readFile(log,'utf8')).trim().split('\n').length,1);}finally{await a.close(c);}await assert.rejects(adapter({FIXTURE_REJECT_START:'1'}).start(context('rejected')),/Codex thread\/start rejected: fixture start rejected/);}
+ finally{await rm(root,{recursive:true,force:true});}
+});
 test('Codex availability coalesces parallel probes and caches success and failure until TTL',async()=>{
  const root=await mkdtemp(join(tmpdir(),'clawdraw-probes-'));
  try{for(const unavailable of [false,true]){const log=join(root,unavailable?'failure':'success'),a=new CodexAdapter({command:process.execPath,args:[fixture],env:{...process.env,FIXTURE_PROCESS_LOG:log,...(unavailable?{FIXTURE_NO_AUTH:'1'}:{})},availabilityTtlMs:100});

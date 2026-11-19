@@ -16,9 +16,10 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(!ready)process.exit(73);
  if(!m.method){if(pending!==m.id)process.exit(74);pending=undefined;complete(m.result.decision==='accept'?'completed':'interrupted');return;}
  const p=m.params??{};let result={};
+ if(m.method==='thread/start'&&process.env.FIXTURE_REJECT_START){send({id:m.id,error:{code:-32000,message:'fixture start rejected'}});return;}
  if((m.method==='turn/start'||m.method==='turn/steer')&&p.input.some(item=>Object.keys(item).some(key=>!['type','text'].includes(key))))process.exit(80);
  if(m.method==='account/read')result={account:process.env.FIXTURE_NO_AUTH?null:{type:process.env.FIXTURE_API_AUTH?'apiKey':'chatgpt'}};
- if(m.method==='thread/start'||m.method==='thread/fork'){thread='thr_'+randomUUID();result={thread:{id:thread}};}
+ if(m.method==='thread/start'||m.method==='thread/fork'){thread='thr_'+randomUUID();if(m.method==='thread/start'&&process.env.FIXTURE_REQUIRE_START_CONFIG){const config=p.config?.['mcp_servers.clawdraw'];if(config?.env?.CLAWDRAW_SESSION_ID!==process.env.FIXTURE_REQUIRE_START_CONFIG||config.env.CLAWDRAW_PROVIDER_SESSION_ID)process.exit(82);}result={thread:{id:thread}};}
  if(m.method==='thread/resume'){thread=p.threadId;if(process.env.CLAWDRAW_PROVIDER_SESSION_ID!==thread||p.config['mcp_servers.clawdraw'].env.CLAWDRAW_PROVIDER_SESSION_ID!==thread)process.exit(75);result={thread:{id:thread}};}
  if(m.method==='thread/list')result=p.cursor?{data:[{id:'stored-2'}],nextCursor:null}:{data:[{id:'stored-1'}],nextCursor:'page2'};
  if(m.method==='turn/start'){
