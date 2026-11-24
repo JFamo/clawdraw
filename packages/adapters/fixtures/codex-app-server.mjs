@@ -16,6 +16,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(!ready)process.exit(73);
  if(!m.method){if(pending!==m.id)process.exit(74);pending=undefined;complete(m.result.decision==='accept'?'completed':'interrupted');return;}
  const p=m.params??{};let result={};
+ if(process.env.FIXTURE_REQUIRE_INHERITED_TRUST&&(m.method==='thread/start'||m.method==='thread/resume')&&('approvalPolicy'in p||'sandbox'in p||'permissions'in p))process.exit(83);
  if(m.method==='thread/start'&&process.env.FIXTURE_REJECT_START){send({id:m.id,error:{code:-32000,message:'fixture start rejected'}});return;}
  if((m.method==='turn/start'||m.method==='turn/steer')&&p.input.some(item=>Object.keys(item).some(key=>!['type','text'].includes(key))))process.exit(80);
  if(m.method==='account/read')result={account:process.env.FIXTURE_NO_AUTH?null:{type:process.env.FIXTURE_API_AUTH?'apiKey':'chatgpt'}};
@@ -32,11 +33,11 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(text.includes('[oversized]')){process.stdout.write('x'.repeat(1048577));return;}
   notice('item/reasoning/textDelta',{turnId:turn,delta:'HIDDEN SECRET'});
   notice('item/started',{turnId:turn,item:{type:'commandExecution',command:'SECRET COMMAND'}});
-  notice('item/agentMessage/delta',{turnId:turn,delta:process.env.CLAWDRAW_SESSION_ID+': reply'});
+  for(const delta of [process.env.CLAWDRAW_SESSION_ID,': ','reply'])notice('item/agentMessage/delta',{turnId:turn,itemId:'message-1',delta});
   if(text.includes('[approve]')){pending=999;send({id:pending,method:text.includes('[file]')?'item/fileChange/requestApproval':'item/commandExecution/requestApproval',params:{threadId:thread,turnId:turn,command:'SECRET COMMAND'}});}
   else if(!text.includes('[hold]'))complete('completed');return;
  }
- if(m.method==='turn/steer'){if(p.expectedTurnId!==turn)process.exit(77);notice('item/agentMessage/delta',{turnId:turn,delta:'steered'});complete('completed');}
+ if(m.method==='turn/steer'){if(p.expectedTurnId!==turn)process.exit(77);notice('item/agentMessage/delta',{turnId:turn,itemId:'message-2',delta:'steered'});complete('completed');}
  if(m.method==='turn/interrupt'){if(p.turnId!==turn)process.exit(78);complete('interrupted');}
  send({id:m.id,result});
 });

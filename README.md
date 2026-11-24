@@ -12,6 +12,8 @@ requires `claude auth login --claudeai` and the optional Agent SDK. Codex requir
 `codex login` using ChatGPT. Real adapters preserve provider approvals.
 `CLAWDRAW_ADAPTERS=fake` enables labeled simulators.
 `pnpm start adapter configure claude` (or `codex`) prints external MCP configuration.
+Codex threads inherit your normal trust settings. `start.sh` registers the local
+drawing MCP with read/write safety metadata; real threads have an `open-codex` action.
 
 Choose an isolated Git worktree when starting concurrent coding sessions. Worktrees
 require a committed repository and root cwd. Close a session, merge its commits,

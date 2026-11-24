@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage } from 'node:http';
+import { spawn } from 'node:child_process';
 import { readFile, stat, rm } from 'node:fs/promises';
 import { join, resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +11,9 @@ import { SessionManager, FakeAdapter, type CodingAgentAdapter } from '../../sess
 import { ClaudeAdapter } from '../../adapters/claude/src/index.ts';
 import { CodexAdapter } from '../../adapters/codex/src/index.ts';
 
-export async function startServer(root: string, port = 0, limits?: ConstructorParameters<typeof SessionManager>[2], adapters?:CodingAgentAdapter[]) {
+const systemOpen=async(url:string)=>new Promise<void>((resolve,reject)=>{const command=process.platform==='darwin'?'open':process.platform==='win32'?'cmd':'xdg-open',args=process.platform==='win32'?['/c','start','',url]:[url],child=spawn(command,args,{stdio:'ignore',detached:true,shell:false});child.once('error',reject);child.once('spawn',()=>{child.unref();resolve();});});
+
+export async function startServer(root: string, port = 0, limits?: ConstructorParameters<typeof SessionManager>[2], adapters?:CodingAgentAdapter[], openExternal:(url:string)=>Promise<void>=systemOpen) {
   const store = new DrawingStore(root); await store.init();
   const selected=adapters??(process.env.CLAWDRAW_ADAPTERS==='fake'?[new FakeAdapter('claude'),new FakeAdapter('codex')]:[new ClaudeAdapter(),new CodexAdapter()]);
   const sessions = new SessionManager(store,selected,limits); await sessions.init();
@@ -44,6 +47,7 @@ export async function startServer(root: string, port = 0, limits?: ConstructorPa
           if(req.method==='DELETE'&&action==='drawings'){await sessions.detach(id,parts[4]!);return send(200,{ok:true});}
           if(req.method==='DELETE'&&!action){await sessions.forget(id);return send(200,{ok:true});}
           const b=await body(req);
+          if(action==='open-codex'&&req.method==='POST'){const session=sessions.get(id);if(session.provider!=='codex'||!session.providerSessionId||session.providerSessionId.startsWith('fake-'))throw new DrawingError('A real Codex thread is required',409);const providerUrl=`codex://threads/${encodeURIComponent(session.providerSessionId)}`;await openExternal(providerUrl);return send(200,{ok:true,url:providerUrl});}
           if(action==='cleanup-worktree'&&req.method==='POST')return send(200,await sessions.cleanupWorktree(id));
           if(action==='drawings'&&parts[4]&&req.method==='PATCH')return send(200,await sessions.setAutoSend(id,parts[4],b.autoSendAfterIdle));
           if(req.method==='PATCH')return send(200,await sessions.rename(id,b.title));

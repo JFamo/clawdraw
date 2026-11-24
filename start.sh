@@ -2,7 +2,6 @@
 set -euo pipefail
 
 APP_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-WORKSPACE="${1:-$PWD}"
 ENV_FILE="$APP_DIR/.env.local"
 
 die() {
@@ -13,9 +12,6 @@ die() {
 command -v node >/dev/null 2>&1 || die 'Node.js 22.12 or newer is required.'
 node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major>22||major===22&&minor>=12?0:1)' \
   || die 'Node.js 22.12 or newer is required.'
-[[ -d "$WORKSPACE" ]] || die "Workspace does not exist: $WORKSPACE"
-WORKSPACE="$(cd -- "$WORKSPACE" && pwd)"
-
 if command -v pnpm >/dev/null 2>&1; then
   PNPM=(pnpm)
 elif command -v corepack >/dev/null 2>&1; then
@@ -23,6 +19,18 @@ elif command -v corepack >/dev/null 2>&1; then
 else
   die 'pnpm 11.25 (or Corepack) is required.'
 fi
+
+if [[ "${1:-}" == 'mcp' ]]; then
+  MCP_WORKSPACE="$PWD"
+  while [[ "$MCP_WORKSPACE" != '/' && ! -f "$MCP_WORKSPACE/.clawdraw/daemon.json" ]]; do MCP_WORKSPACE="$(dirname -- "$MCP_WORKSPACE")"; done
+  [[ -f "$MCP_WORKSPACE/.clawdraw/daemon.json" ]] || MCP_WORKSPACE="$PWD"
+  cd -- "$APP_DIR"
+  exec node --import tsx "$APP_DIR/apps/cli/src/index.ts" mcp --workspace "$MCP_WORKSPACE"
+fi
+
+WORKSPACE="${1:-$PWD}"
+[[ -d "$WORKSPACE" ]] || die "Workspace does not exist: $WORKSPACE"
+WORKSPACE="$(cd -- "$WORKSPACE" && pwd)"
 
 cd -- "$APP_DIR"
 printf 'Preparing Clawdraw...\n'
@@ -96,6 +104,13 @@ if [[ -n "$CODEX_BIN" ]]; then
   fi
 else
   printf 'Codex CLI is not installed; Codex sessions will be unavailable.\n'
+fi
+
+if [[ "$codex_ready" == true ]]; then
+  if ! "$CODEX_BIN" mcp get clawdraw --json >/dev/null 2>&1; then
+    printf 'Registering Clawdraw as a Codex MCP server...\n'
+    "$CODEX_BIN" mcp add clawdraw -- "$APP_DIR/start.sh" mcp || printf 'Could not register Codex MCP; embedded sessions still retain drawing access.\n'
+  fi
 fi
 
 if [[ "$claude_ready" != true && "$codex_ready" != true ]]; then

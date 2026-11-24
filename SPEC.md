@@ -441,10 +441,13 @@ Use `@anthropic-ai/claude-agent-sdk` with:
 Use Codex app-server with:
 
 - ChatGPT account OAuth only; `account/read` must reject API-key accounts before any thread operation.
+- Inherit the user's Codex approval, sandbox, permission-profile, and project-trust settings rather than overriding them.
+- Register Clawdraw as a safety-annotated local Codex MCP server without weakening user approvals, and allow persistent threads to open in Codex Desktop.
 - One initialized app-server connection capable of managing multiple Codex threads, unless isolation testing requires separate processes.
 - `thread/start`, `thread/resume`, and `thread/fork` for lifecycle control.
 - `turn/start` for messages and `turn/steer` where appropriate.
 - Streamed item and turn notifications tagged to their thread.
+- Coalesce streaming text deltas into one rendered assistant message per uninterrupted response segment.
 - `turn/interrupt` and server approval requests surfaced in the UI.
 - Per-thread working directory and sandbox policy.
 

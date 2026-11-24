@@ -51,6 +51,8 @@ test('newline stdio framing handles fragments, notifications, dispatch and error
   assert.equal(replies.find(r => r.id === 1).result.serverInfo.name,'clawdraw');
   assert.equal(replies.find(r => r.id === 2).result.tools.length,9);
   assert.equal(replies.find(r => r.id === 2).result.tools.find((t: {name:string}) => t.name === 'apply_operations').inputSchema.properties.operations.items.oneOf.length,8);
+  assert.equal(replies.find(r => r.id === 2).result.tools.find((t: {name:string}) => t.name === 'list_drawings').annotations.readOnlyHint,true);
+  assert.equal(replies.find(r => r.id === 2).result.tools.find((t: {name:string}) => t.name === 'apply_operations').annotations.destructiveHint,true);
   assert.equal(replies.find(r => r.id === 3).result.resourceTemplates.length,4);
   assert.equal(replies.find(r => r.id === 4).error.code,-32601); assert.ok(replies.some(r => r.error?.code === -32700));
 });
@@ -71,4 +73,5 @@ test('configuration contains only explicit launch arguments; anonymous sources a
   assert.deepEqual(JSON.parse(mcpConfiguration('claude','/node',args)).mcpServers.clawdraw.args,args);
   assert.match(mcpConfiguration('codex','/node',args),/^\[mcp_servers.clawdraw\]/);
   assert.equal(sourceFromEnvironment({}).sourceSessionId,'external-anonymous');
+  assert.deepEqual(sourceFromEnvironment({CODEX_THREAD_ID:'thread-from-codex'}),{source:'session',sourceSessionId:'external-anonymous',provider:'codex',providerSessionId:'thread-from-codex'});
 });

@@ -31,6 +31,11 @@ try {
     const result = await response.json(); if (!response.ok) throw new DrawingError(result.error,response.status,result.conflict); return result;
   }
   if (command === 'mcp') {
+    const initialDaemon=await discoverDaemon(),codexThreadId=process.env.CODEX_THREAD_ID;
+    if(initialDaemon&&codexThreadId&&!process.env.CLAWDRAW_SESSION_ID){
+      try{const response=await fetch(`${initialDaemon.origin}/api/sessions`,{headers:{authorization:`Bearer ${initialDaemon.token}`}}),sessions=await response.json() as {id:string;provider:string;providerSessionId:string|null}[];const session=sessions.find(value=>value.provider==='codex'&&value.providerSessionId===codexThreadId);if(session)process.env.CLAWDRAW_SESSION_ID=session.id;}catch{}
+      process.env.CLAWDRAW_PROVIDER='codex';process.env.CLAWDRAW_PROVIDER_SESSION_ID=codexThreadId;
+    }
     // MCP processes outlive daemon launches and restarts; rediscover before each call.
     const service: DrawingService = {
       list:async () => { const daemon = await discoverDaemon(); return daemon ? remote('','GET',undefined,daemon) : store.list(); },

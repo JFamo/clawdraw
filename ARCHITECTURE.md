@@ -13,8 +13,10 @@ strip API-key variables and recheck authentication at runtime; Clawdraw stores n
 provider credentials. Provider IDs and drawing associations persist independently.
 
 Codex uses stable app-server newline RPC. Each session owns an attributed child.
-Thread configuration injects Clawdraw MCP. Forks use separate children. Both adapters
-send revisions, summaries, diffs and previews. Approvals support single-action
+Thread configuration injects a safety-annotated local Clawdraw MCP without overriding
+user trust settings; global registration recognizes Codex thread IDs. Persistent
+threads can open in Codex Desktop. Forks use separate children. Both adapters send
+revisions, summaries, diffs and previews. Approvals support single-action
 accept/decline; logs omit arguments, hidden reasoning and command output.
 
 Bounded RPC lines, requests and event queues, timeouts, and owned
