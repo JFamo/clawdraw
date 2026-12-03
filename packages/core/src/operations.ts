@@ -66,11 +66,11 @@ export function applyOperations(input: Scene, operations: DrawingOperation[]): S
   const find = (id: string) => { const e = scene.elements.find(e => e.id === id && !e.isDeleted); if (!e) throw new DrawingError(`Element not found: ${id}`); return e; };
   const touch = (e: Obj) => { e.version = (typeof e.version === 'number' ? e.version : 0) + 1; e.versionNonce = Math.floor(Math.random()*2**31); e.updated = Date.now(); };
   const create = (id: string,type: string,x: number,y: number,width: number,height: number,op: {style?: ElementStyle; semanticId?: string}) => {
-    if (scene.elements.some(e => e.id === id)) throw new DrawingError(`Element ID already exists: ${id}`);
+    const previous=scene.elements.find(e=>e.id===id);if(previous&&!previous.isDeleted)throw new DrawingError(`Element ID already exists: ${id}`);
     // Excalidraw 0.18 portable element defaults; browser restore supplies UI-only state.
     const e: Obj = { id,type,x,y,width,height,angle:0,strokeColor:'#1e1e1e',backgroundColor:'transparent',fillStyle:'hachure',strokeWidth:2,strokeStyle:'solid',roughness:1,opacity:100,groupIds:[],frameId:null,index:null,roundness:null,seed:Math.floor(Math.random()*2**31),version:1,versionNonce:Math.floor(Math.random()*2**31),isDeleted:false,boundElements:null,updated:Date.now(),link:null,locked:false,...op.style };
     if (op.semanticId) e.customData = {clawdraw:{semanticId:op.semanticId}};
-    scene.elements.push(e); return e;
+    if(previous){for(const key of Object.keys(previous))delete previous[key];Object.assign(previous,e);return previous;}scene.elements.push(e);return e;
   };
   for (const op of operations) {
     switch (op.type) {
@@ -78,8 +78,15 @@ export function applyOperations(input: Scene, operations: DrawingOperation[]): S
       case 'add_shape': create(op.id,op.shape,op.x,op.y,op.width,op.height,op); break;
       case 'add_text': { const size = op.fontSize ?? 20; const lines = op.text.split('\n'); Object.assign(create(op.id,'text',op.x,op.y,Math.max(...lines.map(l => l.length))*size*.6,lines.length*size*1.25,op),{text:op.text,originalText:op.text,fontSize:size,fontFamily:1,textAlign:'left',verticalAlign:'top',containerId:null,autoResize:true,lineHeight:1.25}); break; }
       case 'connect': {
-        const from = find(op.fromId), to = find(op.toId); const x = Number(from.x ?? 0)+Number(from.width ?? 0)/2, y = Number(from.y ?? 0)+Number(from.height ?? 0)/2; const dx = Number(to.x ?? 0)+Number(to.width ?? 0)/2-x, dy = Number(to.y ?? 0)+Number(to.height ?? 0)/2-y;
-        Object.assign(create(op.id,'arrow',x,y,Math.abs(dx),Math.abs(dy),op),{points:[[0,0],[dx,dy]],startBinding:{elementId:op.fromId,focus:0,gap:1},endBinding:{elementId:op.toId,focus:0,gap:1},startArrowhead:null,endArrowhead:'arrow',elbowed:false});
+        const from = find(op.fromId), to = find(op.toId),a={x:Number(from.x??0)+Number(from.width??0)/2,y:Number(from.y??0)+Number(from.height??0)/2},b={x:Number(to.x??0)+Number(to.width??0)/2,y:Number(to.y??0)+Number(to.height??0)/2},vx=b.x-a.x,vy=b.y-a.y;
+        const boundary=(element:Obj,x:number,y:number,direction:number)=>{const width=Math.max(1,Number(element.width??0)/2),height=Math.max(1,Number(element.height??0)/2),scale=Math.min(Math.abs(vx)>0?width/Math.abs(vx):Infinity,Math.abs(vy)>0?height/Math.abs(vy):Infinity);return{x:x+direction*vx*scale,y:y+direction*vy*scale};};
+        const start=boundary(from,a.x,a.y,1),end=boundary(to,b.x,b.y,-1),dx=end.x-start.x,dy=end.y-start.y;
+        const arrow=Object.assign(create(op.id,'arrow',start.x,start.y,Math.abs(dx),Math.abs(dy),op),{points:[[0,0],[dx,dy]],startBinding:{elementId:op.fromId,focus:0,gap:8},endBinding:{elementId:op.toId,focus:0,gap:8},startArrowhead:null,endArrowhead:'arrow',elbowed:false});
+        // Excalidraw normalizes bound arrows to center-to-center geometry. Keep
+        // connectors behind solid nodes so labels stay clear while bindings are
+        // retained when a person moves a node in the editor.
+        const arrowIndex=scene.elements.indexOf(arrow),nodeIndex=Math.min(scene.elements.indexOf(from),scene.elements.indexOf(to));
+        if(arrowIndex>nodeIndex){scene.elements.splice(arrowIndex,1);scene.elements.splice(nodeIndex,0,arrow);}
         for (const e of [from,to]) { e.boundElements = [...((e.boundElements as Obj[] | null) ?? []),{id:op.id,type:'arrow'}]; touch(e); } break;
       }
       case 'update_element': { const e = find(op.id); if (('text' in op.patch || 'fontSize' in op.patch) && e.type !== 'text') throw new DrawingError('Text fields require a text element'); Object.assign(e,op.patch); if ('text' in op.patch) e.originalText = op.patch.text; touch(e); break; }

@@ -1,28 +1,13 @@
-# Foundation decisions
+# Architecture
 
-Pinned: Node 24.5, React 19.1, Vite 6.3.5, Excalidraw 0.18.0.
-Core/protocol exclude vendor imports. HTTP, CLI and MCP share storage and validated
-operations. Portable scenes embed images; monotonic revisions include SHA-256.
-Snapshots precede canonical writes. Corruption is quarantined; deletion uses trash.
-Stale operations rebase only disjoint changes. Accepted writes append attributed
-events and broadcast authenticated WebSockets. Dirty browsers retain edits.
+`apps/web` embeds Excalidraw and autosaves to the loopback server. `packages/server`
+serves the app, authenticated drawing routes, selection state, and WebSocket updates.
+`packages/storage` owns portable files, history, revisions, conflicts, and recovery.
 
-Claude uses the optional SDK with verified Claude.ai subscription OAuth and
-isolated queries. Codex app-server must report a ChatGPT account. Both adapters
-strip API-key variables and recheck authentication at runtime; Clawdraw stores no
-provider credentials. Provider IDs and drawing associations persist independently.
+`packages/mcp` exposes four semantic tools over newline-delimited stdio JSON-RPC.
+Agents describe logical nodes and edges; `packages/core` translates them into stable
+Excalidraw elements, groups, labels, arrows, and layouts. Full scenes and SVG previews
+remain MCP resources when visual fidelity is needed.
 
-Codex uses stable app-server newline RPC. Each session owns an attributed child.
-Thread configuration injects a safety-annotated local Clawdraw MCP without overriding
-user trust settings; global registration recognizes Codex thread IDs. Persistent
-threads can open in Codex Desktop. Forks use separate children. Both adapters send
-revisions, summaries, diffs and previews. Approvals support single-action
-accept/decline; logs omit arguments, hidden reasoning and command output.
-
-Bounded RPC lines, requests and event queues, timeouts, and owned
-child cleanup isolate failures. Availability distinguishes real/fake providers.
-Worktrees use argv-only Git under validated `.clawdraw/worktrees/` paths, unique
-branches, persisted cwd, and explicit non-forced cleanup retaining branches.
-Opt-in attachment notifications debounce changes, wait for idle, name exact
-revisions, suppress self-echo, and bound automatic review propagation per wave.
-Contracts: [SPEC.md](SPEC.md).
+The same MCP process works with or without the browser daemon. With a daemon it gets
+live selection and broadcasts edits; without one it safely edits project files.

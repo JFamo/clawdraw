@@ -1,26 +1,25 @@
 # Clawdraw
 
-Use Node 24.5 and run `./start.sh /path/to/project`. It installs, opens vendor
-OAuth login when needed, and launches the app. Keep the terminal running.
-`pnpm test` runs credential-free tests.
+Local Excalidraw with a small, provider-neutral MCP server.
 
-Drawings autosave to portable `drawings/*.excalidraw`; `.clawdraw/` holds local
-history and session mappings. Export unsaved edits before reloading after conflicts.
+```sh
+./start.sh /path/to/project
+```
 
-Provider access is OAuth-only; API keys are rejected and never stored. Claude
-requires `claude auth login --claudeai` and the optional Agent SDK. Codex requires
-`codex login` using ChatGPT. Real adapters preserve provider approvals.
-`CLAWDRAW_ADAPTERS=fake` enables labeled simulators.
-`pnpm start adapter configure claude` (or `codex`) prints external MCP configuration.
-Codex threads inherit your normal trust settings. `start.sh` registers the local
-drawing MCP with read/write safety metadata; real threads have an `open-codex` action.
+The launcher installs/builds when needed, registers `clawdraw` with installed
+Codex and Claude Code CLIs, then opens the drawing app. Drawings autosave as
+portable `drawings/*.excalidraw` files. No provider login, API key, or hosted
+service is used.
 
-Choose an isolated Git worktree when starting concurrent coding sessions. Worktrees
-require a committed repository and root cwd. Close a session, merge its commits,
-then explicitly clean its worktree. Dirty/unmerged worktrees are refused; branches
-remain. Forget requires cleanup first.
+Agents receive four tools: `list_drawings`, `read_drawing`, `create_drawing`, and
+`edit_drawing`. They work with logical nodes and edges; Clawdraw owns Excalidraw
+geometry, labels, bindings, layout, revisions, and live browser synchronization.
 
-Each attachment can opt into “Auto-send after idle” (default off). Changes coalesce;
-each session receives at most one review per change wave, preventing feedback loops.
+For another MCP client, print portable stdio configuration:
 
-See [troubleshooting](TROUBLESHOOTING.md), [architecture](ARCHITECTURE.md), and [SPEC.md](SPEC.md).
+```sh
+./start.sh config json
+```
+
+Run `CI=true pnpm test` for tests. See [SPEC.md](SPEC.md) for the contract and
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md) for common fixes.

@@ -15,3 +15,4 @@ export function validateScene(input: unknown): Scene {
 }
 export const emptyScene = (): Scene => ({ type: 'excalidraw', version: 2, source: 'clawdraw', elements: [], appState: { viewBackgroundColor: '#ffffff' }, files: {} });
 export { applyOperations, diffScenes, semanticScene, stable, validateMutation } from './operations.ts';
+export { diagramOperations, summarizeDiagram, type DiagramPatch, type DiagramNodeInput, type DiagramEdgeInput } from './diagram.ts';
